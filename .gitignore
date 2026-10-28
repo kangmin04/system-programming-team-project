@@ -1,0 +1,25 @@
+# 컴파일 결과물
+*.o
+*.obj
+*.a
+*.so
+*.out
+*.exe
+build/
+bin/
+
+# 디버깅
+core
+core.*
+*.dSYM/
+vgcore.*
+
+# 에디터, OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 로그, 임시 파일
+*.log
+*.tmp
