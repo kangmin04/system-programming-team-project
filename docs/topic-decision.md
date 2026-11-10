@@ -1,6 +1,6 @@
 # 주제 결정: 안전한 쉘 → 격리 확장
 
-> 2026-11-10 기록. 자세한 설계는 [안전한 쉘 명세서](https://claude.ai/artifact/QxdEXRtKQiGMg9vgKCbkqJ)에 있다.
+> 2026-11-10 기록. 자세한 설계는 [안전한 쉘 명세서](https://claude.ai/artifact/QxdEXRtKQiGMg9vgKCbkqJ)(레포 사본: [safesh-spec.md](safesh-spec.md))에 있다.
 
 ## 결정
 
