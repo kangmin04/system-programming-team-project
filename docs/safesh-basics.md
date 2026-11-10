@@ -1,6 +1,6 @@
 # 안전한 쉘 개발 기초: 우리 코드를 이해하고 만들기 위한 지식
 
-> 2026-11-10 작성. 기준 코드는 `feature/stage0-contract` 브랜치의 `include/shell.h`, `src/main.c`, `src/parse.c`, `src/exec.c`, `src/lineedit.c`다. 기능 범위는 [안전한 쉘 명세서](safesh-spec.md)를 따르되 **컨테이너 격리는 다루지 않는다.**
+> 2026-11-10 작성. 기준 코드는 `feature/stage0-contract` 브랜치의 `include/shell.h`, `src/main.c`, `src/parse.c`, `src/exec.c`, `src/lineedit.c`다. 기능 범위는 [안전한 쉘 명세서](safesh-spec.md)를 따르되 **컨테이너 격리는 본문에서 다루지 않고, 셸에 합치는 방법만 [부록 A](#부록-a-격리를-합친다면)에 따로 정리했다.**
 
 이 문서는 "이 함수를 왜 쓰는지, 이걸 빼먹으면 우리 셸에서 무슨 일이 생기는지"를 기능 단위로 설명한다. 각 장은 같은 순서로 쓴다.
 
@@ -40,6 +40,7 @@
 | 16 | 타임라인 화면: ncursesw | 타임라인 모듈 | F7 |
 | 17 | 명령 하나를 시간순으로 따라가기 | 전체 | 전체 |
 | 18 | 디버깅 도구 | 전체 | 전체 |
+| 부록 A | 격리를 합친다면 | `exec.c` 훅 + `isolate.c`(새 파일) | 2차 확장 |
 
 기능 번호는 명세서와 같다. F1 명령 실행, F2 Ctrl+C 안전 처리, F3 입력기, F4 힌트·자동완성, F5 되돌리기, F6 에러 번역, F7 변경 타임라인.
 
@@ -994,3 +995,336 @@ endwin();
 | 링 버퍼 | 끝까지 차면 처음으로 돌아가 덮어쓰는 고정 크기 버퍼 | 15 |
 | ncursesw | 한글을 지원하는 전체 화면 TUI 라이브러리 | 16 |
 | TUI | 터미널 안에 그리는 화면 UI | 16 |
+
+---
+
+## 부록 A. 격리를 합친다면
+
+> 격리는 셸이 완성된 뒤(11월 28일 이후)에 시작하는 선택 기능이다. 이 부록은 "지금 만드는 코드에 격리를 어디에, 어떻게 끼우는가"를 미리 그려 두는 용도다. 본문 1~18장을 읽었다고 가정하고, 본문 장 번호를 자주 가리킨다.
+
+### A.1 격리가 메우는 빈틈
+
+되돌리기(12~14장)는 **셸이 명령줄을 읽고 무엇이 바뀔지 미리 알 수 있을 때만** 지킨다. 아래 명령은 명령줄만 봐서는 무엇이 지워질지 모른다.
+
+```sh
+make clean            # Makefile 안에 rm -rf build/ 가 숨어 있다
+./cleanup.sh          # 스크립트가 안에서 무엇을 지울지 셸은 모른다
+find . -name '*.o' -delete
+python3 tidy.py
+```
+
+격리는 생각을 뒤집는다. "무엇이 바뀔지 미리 알아내기"를 포기하고, **무엇을 하든 진짜 폴더에는 닿지 못하게 한 다음, 끝나고 나서 무엇이 바뀌었는지 확인한다.**
+
+```text
+safesh> 격리 make clean
+(make가 연습용 층 위에서 실행됨. 진짜 폴더는 그대로)
+바뀐 파일 3개:
+  삭제  build/main.o
+  삭제  build/util.o
+  삭제  build/safesh
+반영할까요? (y: 반영 / n: 버림)
+```
+
+| | 되돌리기 (F5) | 격리 |
+|---|---|---|
+| 언제 지키나 | 실행 **전**에 백업 | 실행 **중** 변경을 가둠 |
+| 지키는 범위 | `rm`, `mv`, `cp`, `>` | 현재 폴더 안의 모든 변경 |
+| 사용자가 하는 일 | 평소처럼 실행, 필요하면 `되돌리기` | `격리 <명령>`으로 실행, 끝나고 y/n |
+| 필요한 권한 | 일반 사용자 | mount 권한 (A.6) |
+
+두 기능은 경쟁하지 않고 **이어진다.** 격리 결과를 "반영"할 때 되돌리기 백업을 거치게 하면, 반영한 것도 나중에 `되돌리기`로 취소할 수 있다(A.5).
+
+### A.2 재료 세 가지
+
+격리는 리눅스 기능 세 가지를 쌓아서 만든다. 명세서의 단계 1~3과 같다.
+
+| 단계 | 리눅스 기능 | 무엇을 가리나 | 비유 |
+|---|---|---|---|
+| 1 | **mount namespace + overlayfs** | 파일 변경 | 원본 문서 위에 투명 필름을 덮고 필름에만 쓰게 함 |
+| 2 | **PID namespace, network namespace** | 바깥 프로세스, 네트워크 | 칸막이를 쳐서 옆자리와 인터넷을 못 보게 함 |
+| 3 | **cgroup v2** | 메모리, 프로세스 수 | 쓸 수 있는 자원에 상한을 둠 |
+
+**namespace**는 "프로세스가 세상을 보는 범위"를 따로 떼어 주는 기능이다. 예를 들어 mount namespace를 새로 만든 프로세스는 마운트 목록을 **자기만의 사본**으로 갖는다. 그 안에서 무엇을 마운트해도 바깥(셸, 다른 프로그램)에는 보이지 않는다. 만드는 방법은 `unshare(CLONE_NEWNS)` 같은 시스템 콜 한 번이다.
+
+**overlayfs**는 폴더 두 개를 겹쳐서 하나처럼 보여 주는 파일시스템이다.
+
+```text
+                 사용자/프로그램이 보는 폴더 (merged)
+                 ┌───────────────────────────────┐
+                 │ main.c  util.c  build/  new.txt│
+                 └───────────────────────────────┘
+                         ▲ 위에서 내려다보면 겹쳐 보임
+ 위층 (upper)    │                 new.txt   build/main.o(삭제 표시) │  ← 변경은 전부 여기에만 쌓인다
+ 아래층 (lower)  │ main.c  util.c  build/main.o                     │  ← 진짜 현재 폴더. 읽기만 한다
+```
+
+- 읽을 때: 위층에 있으면 위층 것을, 없으면 아래층 것을 보여 준다.
+- 새로 쓰거나 고칠 때: 아래층 파일을 위층으로 복사한 뒤 위층에서 고친다(copy-up). **아래층(진짜 폴더)은 절대 바뀌지 않는다.**
+- 지울 때: 아래층 파일은 그대로 두고, 위층에 "이 이름은 지워졌음" 표시(whiteout)를 남긴다.
+
+그래서 명령이 끝난 뒤 **위층만 훑어보면 무엇이 바뀌었는지 전부 알 수 있다.** 이게 "바뀐 파일 목록"의 출처다.
+
+### A.3 우리 코드의 어디에 끼우나
+
+본문 5장에서 "`fork`와 `exec` 사이가 이 셸 설계의 가장 중요한 지점"이라고 했다. 격리도 정확히 거기에 들어간다. 나머지 흐름(입력기, 파서, 실행기, 에러 번역)은 거의 그대로 쓴다.
+
+```mermaid
+flowchart TD
+    RL["read_line (C)"] --> PL["parse_line (A)"]
+    PL --> BI{"run_builtin (A)<br/>첫 단어가 '격리'?"}
+    BI -->|아님| UP["영향 분석 → 백업 (12~14장)"]
+    UP --> EX["execute (B)"]
+    BI -->|맞음: '격리' 떼고 표시| EXI["execute (B)<br/>격리 표시 있음"]
+    EXI --> F["fork"]
+    F --> HOOK["자식: 격리 준비 훅<br/>namespace · overlay · cgroup"]
+    HOOK --> EXEC["execvp (원래 명령)"]
+    EXEC --> WAIT["부모: waitpid"]
+    WAIT --> DIFF["위층 훑기 → 바뀐 파일 목록"]
+    DIFF --> ASK{"반영할까요?"}
+    ASK -->|y| APPLY["되돌리기 백업 후 진짜 폴더에 반영<br/>저널 종류 = ISO"]
+    ASK -->|n| DROP["위층 폴더 삭제"]
+```
+
+#### 바뀌는 파일별 정리
+
+| 파일 | 바뀌는 내용 | 관련 본문 장 |
+|---|---|---|
+| `include/shell.h` | `Pipeline`에 `int isolate;` 칸 하나 추가 (또는 `execute`에 옵션 인자). 명세서의 `launch_opts.isolate`와 같은 생각 | 1 |
+| `src/parse.c` | `run_builtin`(또는 `parse_line`)에서 첫 단어가 `격리`면 그 단어를 떼고 `pl->isolate = 1` | 3, 4 |
+| `src/exec.c` | 자식 쪽 `fork` 뒤 `exec` 전에 `if (pl->isolate) isolate_child(...)` 한 줄. 부모 쪽 `waitpid` 뒤에 결과 처리 호출 | 5, 8 |
+| `src/isolate.c` (새 파일) | 격리 준비 훅, 위층 훑기, 반영/버림 | 이 부록 |
+| 저널 (되돌리기 모듈) | 종류 칸에 `ISO` 추가. 반영한 변경이 타임라인에 나오게 | 13, 16 |
+
+명세서가 "1차 때 미리 해 둘 것"으로 **실행기 옵션 칸과 훅 자리, 저널 종류 칸**을 꼽은 이유가 이 표다. 이 세 자리만 비워 두면 나중에 다른 모듈은 거의 건드리지 않고 `isolate.c` 하나만 추가해서 붙일 수 있다.
+
+#### 왜 하필 `fork`와 `exec` 사이인가
+
+- `fork` **전**에 부모(셸)에서 namespace를 바꾸면 **셸 자신**이 격리 안으로 들어가 버린다. 이후 모든 명령이 격리 안에서 돌고, 셸이 진짜 폴더를 못 보게 된다.
+- `exec` **후**에는 우리 코드가 아니라 `make`의 코드가 돈다. 끼어들 수 없다.
+- 그 사이의 자식은 "곧 `make`가 될 프로세스"이면서 아직 우리 코드가 도는 순간이다. 여기서 바꾼 namespace와 마운트는 `exec` 뒤에도 유지된다(본문 2장에서 fd 표가 `exec`를 지나도 유지되는 것과 같은 원리).
+
+### A.4 단계 1: 파일 격리를 코드로
+
+#### 준비할 폴더
+
+명령마다 번호를 붙여 홈 아래에 만든다. 되돌리기 백업과 같은 파일시스템에 두어야 반영할 때 `rename`을 쓸 수 있다(본문 12장의 `EXDEV`).
+
+```text
+~/.safesh/iso/<번호>/upper/   변경이 쌓이는 위층
+~/.safesh/iso/<번호>/work/    overlayfs가 내부 작업용으로 쓰는 빈 폴더 (upper와 같은 파일시스템이어야 함)
+```
+
+#### 자식 쪽 훅 (뼈대)
+
+```c
+/* exec.c 자식 안, execvp 직전. cwd는 사용자의 현재 폴더 */
+static void isolate_child(const char *cwd, const char *upper, const char *work)
+{
+    char opts[3 * PATH_MAX + 64];
+
+    /* 1) 마운트 목록을 내 것으로 떼어 낸다 */
+    if (unshare(CLONE_NEWNS) < 0) { perror("unshare"); _exit(126); }
+
+    /* 2) 이제부터의 마운트가 바깥으로 새지 않게 전부 private으로 */
+    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+
+    /* 3) 현재 폴더 바로 위에 overlay를 덮는다. lower = 현재 폴더 자신 */
+    snprintf(opts, sizeof opts, "lowerdir=%s,upperdir=%s,workdir=%s", cwd, upper, work);
+    if (mount("overlay", cwd, "overlay", 0, opts) < 0) { perror("mount overlay"); _exit(126); }
+
+    /* 4) 덮기 전에 열어 둔 cwd는 옛 폴더를 가리키므로, 다시 들어가서 덮인 폴더를 보게 한다 */
+    chdir(cwd);
+}
+```
+
+- 2번이 빠지면 Ubuntu는 마운트를 기본으로 "공유(shared)" 상태로 두기 때문에, 자식 안에서 한 overlay 마운트가 **바깥(진짜 시스템)에도 퍼질 수 있다.** 격리의 의미가 사라지므로 꼭 넣는다.
+- 3번에서 같은 경로(`cwd`)를 아래층으로 쓰면서 그 위에 마운트한다. 마운트 순간 커널이 아래층 경로를 먼저 붙잡아 두므로 문제없다.
+- 자식이 끝나면 이 mount namespace를 쓰는 프로세스가 하나도 없게 되고, 커널이 overlay 마운트를 **자동으로 치운다.** 셸이 `umount`할 필요가 없다.
+- 실패하면 126으로 끝낸다(bash에서 "실행할 수 없음"에 쓰는 값). 에러 번역(15장) 사전에 "격리를 준비하지 못했어요" 항목을 추가하면 된다.
+
+#### 부모 쪽: 위층 훑기
+
+자식이 끝나면 부모는 `upper/`를 재귀로 돌면서(본문 12장의 `opendir`/`readdir` 재귀, 또는 `nftw`) 항목마다 판정한다.
+
+| 위층에서 본 모습 | 아래층(진짜 폴더)에 같은 이름이 | 판정 |
+|---|---|---|
+| 일반 파일 | 없음 | **추가** |
+| 일반 파일 | 있음 | **수정** |
+| 문자 장치 파일, 장치 번호 0:0 (whiteout) | 있음 | **삭제** |
+| 폴더 | 없음 | 폴더 **추가** (안쪽도 계속 훑음) |
+| 폴더 + "opaque" 표시 | 있음 | 폴더를 **지우고 새로 만듦** (아래층 내용은 무시) |
+
+- whiteout 판정: `lstat` 후 `S_ISCHR(st.st_mode) && st.st_rdev == 0`.
+- opaque 표시는 폴더의 확장 속성(xattr)으로 붙는다. root로 마운트했으면 `trusted.overlay.opaque`, user namespace로 마운트했으면 `user.overlay.opaque`이고 값은 `y`다. `getxattr()`로 읽는다.
+- "수정"은 실제로 내용이 같을 수도 있다(파일을 열었다 닫기만 해도 copy-up될 수 있다). 크기와 내용을 비교해 같으면 목록에서 빼면 사용자에게 덜 헷갈린다.
+
+### A.5 반영과 버림: 되돌리기와 이어 붙이기
+
+**버림(n)**: `~/.safesh/iso/<번호>/`를 통째로 지운다. 진짜 폴더는 처음부터 안 바뀌었으므로 할 일이 이것뿐이다.
+
+**반영(y)**: 위층의 변경을 진짜 폴더로 옮긴다. 여기서 **되돌리기 엔진을 그대로 재사용**한다.
+
+```text
+1. 바뀐 파일 목록 → 되돌리기 모듈이 쓰는 "변경 목록"(13장의 영향 분석 결과)과 같은 모양으로 만든다
+     추가 → "새로 생김",   수정 → "덮어씀",   삭제 → "지움"
+2. 되돌리기 백업 실행 (12장, 14장): 수정·삭제될 진짜 파일을 하드링크/복사로 백업, 진행률 표시
+3. 저널에 한 줄 기록 (13장): 종류 = ISO, 명령줄 = "격리 make clean"
+4. 실제 반영:
+     추가·수정 → 위층 파일을 진짜 경로로 rename (같은 파일시스템이라 즉시, 원자적)
+     삭제      → 진짜 파일을 unlink (이미 2번에서 백업됨)
+5. 위층 폴더 정리
+```
+
+이렇게 하면 사용자 입장에서 안전장치가 두 겹이 된다.
+
+- 실행 직후: 마음에 안 들면 **n**으로 버린다.
+- 반영한 뒤에도: 나중에 문제가 보이면 **`되돌리기`**나 **F2 타임라인**에서 `ISO` 항목을 골라 취소한다. 타임라인 화면(16장)은 저널을 읽어 그리므로 코드를 바꿀 필요가 없다. 종류 칸에 따라 "격리" 표시만 붙이면 된다.
+
+### A.6 권한 문제: 가장 먼저 정해야 할 것
+
+`unshare(CLONE_NEWNS)`와 `mount()`는 원래 **root 권한**이 필요하다. 일반 사용자 셸에서 그냥 부르면 `EPERM`으로 실패한다. 방법은 둘이다.
+
+#### 방법 1: root 도우미 프로그램
+
+격리 준비만 하는 작은 프로그램 `safesh-iso`를 따로 만들고, root 소유 + setuid 비트(`chmod u+s`)를 준다. setuid 프로그램은 누가 실행하든 소유자(root) 권한으로 돈다.
+
+```text
+safesh (일반 사용자)
+  └─ fork → 자식이 execvp("safesh-iso", {upper, work, cwd, "make", "clean"})
+              safesh-iso (root 권한으로 시작)
+                1. unshare, mount (위 A.4)
+                2. setgid(진짜 gid), setuid(진짜 uid)   ← root 권한을 버린다
+                3. execvp("make", ...)                   ← make는 일반 사용자로 돈다
+```
+
+- 2번(권한 버리기)이 **가장 중요하다.** 빠뜨리면 `make`가 root로 돌아서, 위층에 생긴 파일이 root 소유가 되고 사용자 명령이 시스템 전체를 건드릴 수 있게 된다. `setgid`를 `setuid`보다 **먼저** 해야 한다(root를 버린 뒤에는 gid를 못 바꾼다).
+- 장점: Ubuntu 기본 설정에서 확실히 된다. 단점: 설치에 `sudo`가 필요하고, setuid 프로그램은 작게 유지하며 인자를 꼼꼼히 검사해야 한다.
+
+#### 방법 2: user namespace (root 없이)
+
+`unshare(CLONE_NEWUSER | CLONE_NEWNS)`로 user namespace를 함께 만들면, 그 안에서 프로세스는 "가짜 root"가 되어 자기 namespace 안에서는 mount를 할 수 있다. 바깥에서는 여전히 일반 사용자라 안전하다.
+
+```c
+unshare(CLONE_NEWUSER | CLONE_NEWNS);
+/* 안쪽 uid 0 = 바깥의 내 uid 로 연결 */
+write_file("/proc/self/setgroups", "deny");
+write_file("/proc/self/uid_map", "0 <내 uid> 1");
+write_file("/proc/self/gid_map", "0 <내 gid> 1");
+/* overlay 옵션에 userxattr 추가 (A.4 표의 user.overlay.opaque가 이것 때문) */
+mount("overlay", cwd, "overlay", 0, "lowerdir=...,upperdir=...,workdir=...,userxattr");
+```
+
+- 장점: 설치가 필요 없다. 단점: **Ubuntu 23.10부터 AppArmor가 일반 사용자의 user namespace를 기본으로 제한한다.** 팀 VM에서 `sysctl kernel.apparmor_restrict_unprivileged_userns`가 1이면 막혀 있는 것이다. 이 값을 0으로 바꾸려면 결국 `sudo`가 한 번 필요하다. 명세서의 "먼저 확인할 것" 두 항목이 이 내용이다.
+
+**제안**: VM에서 위 sysctl 값을 먼저 확인한다. 막혀 있으면 방법 1(도우미)로 가는 편이 시연이 안정적이다.
+
+### A.7 단계 2: PID·네트워크 가리기와 Ctrl+C 주의점
+
+`unshare`에 `CLONE_NEWPID | CLONE_NEWNET`을 더하면 격리된 명령이 바깥 프로세스 목록과 네트워크를 못 본다(새 network namespace에는 꺼진 `lo`만 있다).
+
+PID namespace에는 셸 구현자가 꼭 알아야 할 함정이 두 개 있다.
+
+1. **`unshare(CLONE_NEWPID)`는 부른 프로세스 자신이 아니라 그 다음 `fork`한 자식부터 새 namespace에 넣는다.** 그래서 훅 안에서 한 번 더 `fork`해야 한다. 새 namespace의 첫 프로세스는 그 안에서 PID 1이 된다.
+2. **PID 1은 핸들러를 등록하지 않은 시그널을 무시한다.** 만약 `make` 자체가 PID 1이 되면, 터미널의 Ctrl+C(SIGINT)가 와도 기본 동작(종료)이 일어나지 않는다. 본문 8장에서 만든 F2 "Ctrl+C로 명령만 멈추기"가 격리 안에서만 깨지는 것이다.
+
+해결은 **작은 PID 1을 우리가 직접 두는 것**이다.
+
+```text
+자식 (훅) ── unshare(NEWNS|NEWPID|NEWNET), mount ...
+   └─ fork → 손자 = 새 namespace의 PID 1 (우리 코드)
+               SIGINT, SIGTERM 핸들러 등록 → 받으면 아래 증손자에게 전달
+               └─ fork → 증손자 = PID 2, execvp("make") (시그널은 SIG_DFL로 복구, 8장과 같음)
+               증손자를 waitpid, 그 종료 코드로 _exit
+```
+
+- PID 1이 끝나면 커널이 그 namespace의 나머지 프로세스를 전부 죽인다. 그래서 `make`가 백그라운드로 남긴 프로세스까지 깔끔하게 정리된다. 이것도 격리의 장점이다.
+- 프로세스 그룹과 터미널 넘기기(8장 `setpgid`, `tcsetpgrp`)는 바깥 PID 기준으로 지금처럼 셸이 하면 된다. 손자, 증손자는 같은 그룹을 물려받는다.
+
+### A.8 단계 3: cgroup으로 자원 제한
+
+cgroup v2는 `/sys/fs/cgroup` 아래 폴더와 파일로 조작한다. 시스템 콜 대신 **파일 쓰기**로 설정하는 방식이다.
+
+```text
+1. mkdir /sys/fs/cgroup/<우리 그룹>/iso-<번호>
+2. echo 268435456 > .../memory.max     메모리 256MB 상한
+   echo 64        > .../pids.max       프로세스 64개 상한 (fork 폭탄 방지)
+3. 자식의 PID를 .../cgroup.procs 에 쓴다 → 이 자식과 그 후손 전부가 제한을 받는다
+4. 끝나면 rmdir .../iso-<번호>           (안에 프로세스가 없어야 지워진다)
+```
+
+- 3번은 `exec` 전에 해야 `make`가 처음부터 제한을 받는다. 자식이 훅 안에서 자기 PID(`"0"`을 쓰면 "나 자신")를 쓰거나, 부모가 `fork` 직후 써 준다.
+- 일반 사용자가 쓸 수 있는 cgroup 폴더는 systemd가 위임해 준 곳(`/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/...`)뿐이다. 도우미(방법 1)를 쓰면 이 문제도 같이 풀린다.
+- 메모리 상한을 넘으면 커널이 그 그룹 안의 프로세스를 죽인다(OOM). 그러면 종료 코드가 `128 + 9`(SIGKILL) = 137이 되므로, 에러 번역 사전에 "메모리 제한을 넘어서 멈췄어요" 항목을 두면 된다.
+
+### A.9 기존 기능과 부딪히는 곳 정리
+
+| 기존 기능 | 격리와 만날 때 | 처리 |
+|---|---|---|
+| F1 파이프, 리다이렉션 | `격리 ls \| wc > out.txt`면 파이프라인 전체가 격리 대상 | 모든 자식에 같은 훅을 적용하거나, 1단계에서는 "명령 하나만 격리 지원"으로 제한 |
+| F2 Ctrl+C | PID 1 함정 | A.7의 작은 PID 1 |
+| F5 되돌리기 | 격리 실행에는 실행 전 백업이 필요 없음 (진짜 폴더가 안 바뀌므로) | 영향 분석·백업을 건너뛰고, 반영 단계에서만 백업 (A.5) |
+| F6 에러 번역 | stderr 파이프는 namespace와 무관하게 그대로 동작 | 그대로. 격리 실패 코드 126, 메모리 초과 137 항목만 사전에 추가 |
+| F7 타임라인 | 반영된 격리가 저널에 `ISO`로 남음 | 종류 표시만 추가 |
+| 현재 폴더 밖 파일 | 단계 1은 **현재 폴더만** 덮는다. `~/.bashrc`나 `/tmp`에 쓰는 건 그대로 진짜에 닿는다 | 반영 화면에 "현재 폴더 밖 변경은 보호되지 않아요"라고 알린다. 더 막으려면 홈 전체를 덮거나 나머지를 읽기 전용으로 다시 마운트해야 하는데, 범위가 커지므로 시간이 남을 때만 |
+
+### A.10 한 번 따라가기: `격리 make clean`
+
+```text
+ 1. read_line → "격리 make clean"                                        (9)
+ 2. parse_line → argv = {"격리", "make", "clean"}                         (3)
+ 3. run_builtin: 첫 단어가 "격리" → 떼어 내고 pl->isolate = 1, BUILTIN_NO  (4)
+ 4. 영향 분석·백업 건너뜀 (격리 실행이므로)                                  (A.9)
+ 5. ~/.safesh/iso/9/upper, work 만들기
+ 6. execute: fork → 자식: setpgid, 시그널 SIG_DFL, stderr 파이프             (5, 8, 15)
+             → 격리 훅: unshare, mount private, overlay를 cwd에 덮기, chdir  (A.4)
+             → (단계 2면) fork로 작은 PID 1, 그 아래에서 make               (A.7)
+             → execvp("make", {"make", "clean"})
+ 7. make가 rm -rf build/ 실행 → 위층에 whiteout 3개 생김, 진짜 build/는 그대로
+ 8. 부모: stderr 읽으며 waitpid → 종료 코드 0 → 터미널 되찾기               (5, 8, 15)
+ 9. 위층 훑기 → "삭제 build/main.o, build/util.o, build/safesh"             (A.4)
+10. "반영할까요?" → y
+11. 되돌리기 백업(build/ 파일 하드링크) → 저널 "9 ISO" → 진짜 build/ 파일 삭제 (A.5, 12, 13)
+12. iso/9 폴더 정리 → 프롬프트. 나중에 '되돌리기'를 치면 build/가 돌아온다
+```
+
+### A.11 일정에 맞춘 현실적인 범위
+
+| 우선순위 | 내용 | 시연에서 보여 줄 수 있는 것 |
+|---|---|---|
+| 1 | 단계 1 (overlay) + 바뀐 파일 목록 + 버림 | "`격리 rm -rf *` 해도 n 누르면 아무 일 없음" |
+| 2 | 반영 + 되돌리기 연결 (A.5) | "반영한 뒤에도 `되돌리기`로 취소" |
+| 3 | 단계 2 (PID·네트워크) + 작은 PID 1 | "격리 안에서 `ps`엔 자기만, `ping`은 실패" |
+| 4 | 단계 3 (cgroup) | "fork 폭탄이 64개에서 멈춤" |
+
+1만 돼도 명세서의 목표("무엇을 실행해도 되돌릴 수 있다")를 시연할 수 있다. VM의 `~/sbx-spike/` 프로토타입이 namespace, 마운트, cgroup 코드를 이미 다뤘으므로 A.4, A.7, A.8은 그 코드를 참고하면 빠르다. 설계 결정과 검증 항목은 `docs/sbx-scope-reduction.md`, 바닥 개념은 `docs/sandbox-basics-reduced.md`에 더 자세히 있다.
+
+### A.12 격리 디버깅 도구
+
+| 상황 | 명령 |
+|---|---|
+| 격리 안에서 마운트가 제대로 덮였나 | 격리로 `findmnt` 실행 → 현재 폴더에 `overlay`가 보여야 함. 바깥 셸에서 `findmnt`엔 안 보여야 함 (새지 않음) |
+| namespace가 만들어졌나 | 다른 터미널에서 `lsns` 또는 `ls -l /proc/<pid>/ns/` → 셸과 자식의 `mnt:[번호]`가 달라야 함 |
+| user namespace가 막혀 있나 | `sysctl kernel.apparmor_restrict_unprivileged_userns` (1이면 막힘), `unshare -Ur true`가 실패하면 막힘 |
+| 위층에 무엇이 쌓였나 | `ls -la ~/.safesh/iso/<번호>/upper` → whiteout은 `c---------`, 장치 번호 `0, 0`으로 보임 |
+| cgroup 제한이 걸렸나 | `cat /proc/<pid>/cgroup`, `cat /sys/fs/cgroup/.../memory.max` |
+
+### A.13 부록 용어
+
+| 용어 | 뜻 |
+|---|---|
+| namespace | 프로세스가 보는 세상(마운트, PID, 네트워크, 사용자)을 따로 떼어 주는 리눅스 기능 |
+| mount namespace | 마운트 목록을 따로 갖게 하는 namespace. `CLONE_NEWNS` |
+| mount propagation (shared/private) | 한 namespace의 마운트가 다른 곳에 퍼지는지 여부. 격리 전에 private으로 바꾼다 |
+| overlayfs | 아래층(원본) 위에 위층(변경)을 겹쳐 보여 주는 파일시스템 |
+| lower / upper / work / merged | 원본 층 / 변경 층 / overlay 내부 작업 폴더 / 겹쳐서 보이는 결과 |
+| copy-up | 아래층 파일을 고칠 때 위층으로 먼저 복사하는 동작 |
+| whiteout | 위층에 남기는 "이 파일은 지워졌음" 표시. 장치 번호 0:0인 문자 장치 파일 |
+| opaque 폴더 | "아래층의 같은 폴더 내용을 무시하라"는 표시가 붙은 위층 폴더 |
+| setuid | 실행한 사람이 아니라 파일 소유자 권한으로 도는 실행 파일 표시 |
+| user namespace | 바깥에서는 일반 사용자지만 안에서는 root처럼 보이게 하는 namespace |
+| uid_map | user namespace 안의 uid와 바깥 uid를 잇는 표 |
+| PID namespace | PID 번호를 따로 매기는 namespace. 첫 프로세스가 PID 1 |
+| PID 1 (init) | namespace의 첫 프로세스. 핸들러 없는 시그널은 무시하고, 끝나면 namespace 전체가 정리된다 |
+| network namespace | 네트워크 장치와 주소를 따로 갖는 namespace. 새로 만들면 꺼진 `lo`만 있다 |
+| cgroup v2 | 프로세스 묶음의 메모리, CPU, 프로세스 수에 상한을 거는 기능. `/sys/fs/cgroup`의 파일로 조작 |
+| OOM | 메모리 부족. cgroup 상한을 넘으면 커널이 프로세스를 SIGKILL로 죽인다 |
