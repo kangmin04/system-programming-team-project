@@ -34,8 +34,9 @@ static const char *KIND_NAME[] = {"DEL", "MOVE", "NEW", "MOD"};
 /* "/bin/rm" → "rm". 마지막 '/' 뒤만 */
 static const char *base_name(const char *p)
 {
-    const char *s = strrchr(p, '/'); //strrchr : 문자열에서 특정 문자가 마지막으로 등장하는 위치를 찾아 그 포인터를 반환.
-    return s ? s + 1 : p; // /찾고 바로 그 다음 위치를 반환함. /가 없다면 그대로 돌려줌 
+    const char *s = strrchr(p, '/');
+    //strrchr : 문자열에서 특정 문자가 마지막으로 등장하는 위치를 찾아 그 포인터를 반환.
+    return s ? s + 1 : p; // /찾고 바로 그 다음 위치를 반환함. /가 없다면 그대로 돌려줌
 }
 
 /*
@@ -86,7 +87,8 @@ static int add(UndoPlan *plan, int kind, const char *path, const char *dest)
 
     /* 탭·줄바꿈 든 이름 → 저널 칸이 밀려서 깨짐 → 지키지 않음
      * 경로가 너무 김, "/" 통째 삭제 → 마찬가지로 지키지 않음 */
-    if (strpbrk(path, "\t\n") || (dest && strpbrk(dest, "\t\n")) || // strpbrk : 대상 문자열에서 지정한 문자 집합에 속하는 첫 번째 문자의 위치(포인터) 를 찾음
+    // strpbrk : 대상 문자열에서 지정한 문자 집합에 속하는 첫 번째 문자의 위치(포인터) 를 찾음
+    if (strpbrk(path, "\t\n") || (dest && strpbrk(dest, "\t\n")) ||
         to_abs(path, c->path, UNDO_PATH) < 0 || (dest && to_abs(dest, c->dest, UNDO_PATH) < 0) ||
         strcmp(c->path, "/") == 0) {
         plan->unsupported = 1;
@@ -107,10 +109,10 @@ static int add(UndoPlan *plan, int kind, const char *path, const char *dest)
 static int split_args(char *const argv[], const char *allowed, const char *ops[], int *nops,
                       int *rec)
 {
-    int end_opts = 0; // --만났는지 체크하는 플래그 
+    int end_opts = 0; // --만났는지 체크하는 플래그
 
-    *nops = 0; 
-    *rec = 0;  
+    *nops = 0;
+    *rec = 0;
     for (int i = 1; argv[i]; i++) {
         const char *a = argv[i];
         if (!end_opts && strcmp(a, "--") == 0) {
@@ -143,7 +145,7 @@ static int plan_rm(UndoPlan *plan, const char *ops[], int n, int rec)
     struct stat st;
 
     for (int i = 0; i < n; i++) {
-        if (lstat(ops[i], &st) < 0) // 파일 없는 경우 -> rm 어차피 실패 
+        if (lstat(ops[i], &st) < 0) // 파일 없는 경우 -> rm 어차피 실패
             continue;
         if (S_ISDIR(st.st_mode) && !rec) // dir인데 -r 없음 -> 어차피 실패
             continue;
@@ -166,7 +168,8 @@ static int plan_mv(UndoPlan *plan, const char *ops[], int n)
     if (n < 2)
         return 0;
     if (n > 2 || is_dir(ops[1])) {
-        plan->unsupported = 1;  // 인자 3개 이상 OR 폴더인 경우 -> unsupported 1로.  TODO. 추후 fix 예정 
+        plan->unsupported =
+            1; // 인자 3개 이상 OR 폴더인 경우 -> unsupported 1로.  TODO. 추후 fix 예정
         return 0;
     }
     if (lstat(ops[0], &st) < 0)
@@ -186,12 +189,13 @@ static int plan_cp(UndoPlan *plan, const char *ops[], int n)
     if (n < 2)
         return 0;
     if (n > 2 || is_dir(ops[1])) {
-        plan->unsupported = 1; 
+        plan->unsupported = 1;
         return 0;
     }
     if (stat(ops[0], &st) < 0 || S_ISDIR(st.st_mode))
         return 0;
-    return add(plan, lstat(ops[1], &st) == 0 ? CH_MOD : CH_NEW, ops[1], NULL); // b 존재하면 CH_MOD , b 없으면 CH_NEW 
+    return add(plan, lstat(ops[1], &st) == 0 ? CH_MOD : CH_NEW, ops[1],
+               NULL); // b 존재하면 CH_MOD , b 없으면 CH_NEW
 }
 
 /*
@@ -204,8 +208,8 @@ static int plan_redirect(UndoPlan *plan, const char *out)
     struct stat st;
 
     if (stat(out, &st) < 0)
-        return add(plan, CH_NEW, out, NULL); // 파일 없으면 CH_NEW 
-    if (!S_ISREG(st.st_mode)) // 일반 파일 아니면 건너뜀.
+        return add(plan, CH_NEW, out, NULL); // 파일 없으면 CH_NEW
+    if (!S_ISREG(st.st_mode))                // 일반 파일 아니면 건너뜀.
         return 0;
     return add(plan, CH_MOD, out, NULL);
 }
@@ -220,7 +224,7 @@ int undo_plan(const Pipeline *pl, UndoPlan *plan)
     plan->n = 0;
     plan->unsupported = 0;
 
-    for (int i = 0; i < pl->n; i++) { // 적은 메모 개수만큼 iterate 
+    for (int i = 0; i < pl->n; i++) { // 적은 메모 개수만큼 iterate
         const Cmd *c = &pl->cmds[i];
         const char *ops[MAX_ARGS];
         int nops, rec, r = 0;
@@ -232,9 +236,9 @@ int undo_plan(const Pipeline *pl, UndoPlan *plan)
         /* (B) 명령 이름 */
         if (!c->argv[0])
             continue;
-        const char *name = base_name(c->argv[0]); //가장 끝 / 다음 명령어 
+        const char *name = base_name(c->argv[0]); //가장 끝 / 다음 명령어
 
-        if (strcmp(name, "sudo") == 0) { 
+        if (strcmp(name, "sudo") == 0) {
             plan->unsupported = 1; /* 권한 밖 파일 → 백업 못 함 */
             continue;
         }
@@ -280,7 +284,8 @@ static int copy_file(const char *src, const char *dst)
 
     if ((in = open(src, O_RDONLY)) < 0)
         return -1;
-    if (fstat(in, &st) < 0 || // fstat : 열린 파일 디스크립터(fd)가 가리키는 파일의 상태 정보를 struct stat 구조체에 저장
+    if (fstat(in, &st) <
+            0 || // fstat : 열린 파일 디스크립터(fd)가 가리키는 파일의 상태 정보를 struct stat 구조체에 저장
         (out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777)) < 0) {
         close(in);
         return -1;
@@ -319,7 +324,7 @@ static int save_tree(const char *src, const char *dst)
     if (lstat(src, &st) < 0)
         return -1;
 
-    if (S_ISDIR(st.st_mode)) { //폴더면 ... 
+    if (S_ISDIR(st.st_mode)) { //폴더면 ...
         DIR *d;
         struct dirent *e;
         char s[BIG], t[BIG];
@@ -405,7 +410,7 @@ static int journal_path(char *out, size_t cap)
 
     if (base_dir(base, sizeof base) < 0)
         return -1;
-    return snprintf(out, cap, "%s/journal", base) >= (int)cap ? -1 : 0; 
+    return snprintf(out, cap, "%s/journal", base) >= (int)cap ? -1 : 0;
 }
 
 /*
@@ -420,7 +425,8 @@ static int journal_append(const char *text)
 
     if (journal_path(jp, sizeof jp) < 0 || (fd = open(jp, O_WRONLY | O_CREAT | O_APPEND, 0600)) < 0)
         return -1;
-    ssize_t w = write(fd, text, len); //  O_APPEND는 "끝으로 이동한 뒤 쓰기"를 원자적으로 해줌 -> 셸 두 개가 동시에 써도 줄이 서로 섞이지 않는다 !!
+    ssize_t w = write(fd, text, len);
+    //  O_APPEND는 "끝으로 이동한 뒤 쓰기"를 원자적으로 해줌 -> 셸 두 개가 동시에 써도 줄이 서로 섞이지 않는다 !!
     close(fd);
     return (w == (ssize_t)len) ? 0 : -1;
 }
@@ -434,7 +440,7 @@ static int split_tabs(char *line, char *f[], int max)
 {
     int n = 0;
 
-    line[strcspn(line, "\n")] = '\0'; // 끝의 \n을 \0으로. 
+    line[strcspn(line, "\n")] = '\0'; // 끝의 \n을 \0으로.
     f[n++] = line;
     for (char *p = line; *p && n < max; p++) {
         if (*p == '\t') {
@@ -508,8 +514,8 @@ typedef struct {
     char dir[BIG]; /* backup/<번호> */
     int done;      /* 끝낸 개수 → 진행률 */
     int failed;    /* 실패하면 1 */
-    int err;       /* 실패 원인 errno. errno는 스레드마다 따로 → 여기 담아 메인에 전달 */
-    int finished;  /* 워커가 다 끝나면 1 */
+    int err; /* 실패 원인 errno. errno는 스레드마다 따로 → 여기 담아 메인에 전달 */
+    int finished; /* 워커가 다 끝나면 1 */
     pthread_mutex_t mu;
     pthread_cond_t cv;
 } Job;
@@ -549,19 +555,20 @@ static void *backup_worker(void *arg)
 {
     Job *j = arg;
 
-    for (int i = 0; i < j->plan->n; i++) { // 메모를 하나씩 가져와서 backup_one으로 처리함 
+    for (int i = 0; i < j->plan->n; i++) { // 메모를 하나씩 가져와서 backup_one으로 처리함
         int r = backup_one(&j->plan->items[i], j->dir, i);
-        int e = errno; //errno를 지역변수에 저장. 뒤에서 부르는 lock 등의 함수에서 errno가 바뀔수있음. 
+        int e =
+            errno; //errno를 지역변수에 저장. 뒤에서 부르는 lock 등의 함수에서 errno가 바뀔수있음.
 
         pthread_mutex_lock(&j->mu); // lock
-        j->done = i + 1; //진행률 갱신 
-        if (r < 0) { // 실패한 경우 처리 
+        j->done = i + 1;            //진행률 갱신
+        if (r < 0) {                // 실패한 경우 처리
             j->failed = 1;
             j->err = e;
         }
-        pthread_cond_signal(&j->cv); //signal로 main 꺠움. 
-        pthread_mutex_unlock(&j->mu); // 잠금 해제 
-        if (r < 0) // 실패 시 즉시 멈춤 
+        pthread_cond_signal(&j->cv);  //signal로 main 꺠움.
+        pthread_mutex_unlock(&j->mu); // 잠금 해제
+        if (r < 0)                    // 실패 시 즉시 멈춤
             break;
     }
     pthread_mutex_lock(&j->mu);
