@@ -15,6 +15,6 @@ jobs:
       - name: Check format
         run: |
           clang-format --version
-          files=$(find src include tests -name '*.[ch]' 2>/dev/null)
+          files=$(find src include tests -name '*.[ch]' 2>/dev/null || true)
           [ -z "$files" ] && exit 0
           clang-format --dry-run --Werror $files
