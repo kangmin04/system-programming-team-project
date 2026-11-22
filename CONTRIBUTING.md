@@ -30,6 +30,7 @@ git push -u origin feature/기능이름
 | `docs` | 문서 수정 |
 | `refactor` | 동작 변경 없는 코드 정리 |
 | `test` | 테스트 추가·수정 |
+| `style` | 형식만 정리 (동작 변경 없음) |
 
 커밋은 작게, 자주 합니다. 누가 무엇을 했는지가 기록으로 남아 팀 상호 평가의 근거가 됩니다.
 
@@ -38,6 +39,19 @@ git push -u origin feature/기능이름
 - PR 양식(`.github/pull_request_template.md`)을 채웁니다.
 - 다른 팀원 1명이 코드를 읽고 승인한 뒤에 합칩니다. 본인이 올린 PR은 본인이 승인하지 않습니다.
 - 합치기 전에 `main`의 최신 내용을 받아서 빌드가 되는지 확인합니다.
+
+## 코드 형식
+
+- 형식 규칙은 레포 루트의 `.clang-format`에 있습니다. 들여쓰기 4칸, 한 줄에 문장 하나, 함수 중괄호는 다음 줄입니다.
+- 커밋 전에 한 번 자동 정리합니다. (처음 한 번 `sudo apt install clang-format`)
+
+```
+clang-format -i src/*.c include/*.h tests/*.c
+```
+
+- PR을 올리면 GitHub Actions(`format-check`)가 형식을 검사합니다. ❌가 뜨면 위 명령을 돌리고 `style: clang-format 적용` 커밋을 하나 더 올리면 됩니다. 기존 커밋을 다시 만들 필요는 없습니다.
+- 주석은 건드리지 않습니다(`ReflowComments: false`). 설명용 주석, ASCII 그림을 마음껏 길게 써도 됩니다.
+- 손으로 줄을 맞춘 표처럼 정리하면 안 되는 부분은 `// clang-format off` / `// clang-format on`으로 감쌉니다.
 
 ## 충돌을 줄이는 방법
 
