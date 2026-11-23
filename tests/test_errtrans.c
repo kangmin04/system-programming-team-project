@@ -41,8 +41,8 @@ static void test_explain(void)
         {"cat: src: Is a directory\n", 1, 1, "폴더예요"},
         {"rmdir: failed to remove 'd': Directory not empty\n", 1, 1, "비어 있지 않아요"},
         {"cd: a.txt: Not a directory\n", 1, 1, "파일이에요"},
-        {"something weird happened\n", 1, 0, NULL},                    /* 모르는 에러 */
-        {"cat: x: No such file or directory\n", 0, 0, NULL},          /* 성공이면 번역 안 함 */
+        {"something weird happened\n", 1, 0, NULL},          /* 모르는 에러 */
+        {"cat: x: No such file or directory\n", 0, 0, NULL}, /* 성공이면 번역 안 함 */
         {"a: Permission denied\nb: No such file or directory\n", 1, 1, "없어요"}, /* 마지막 것 */
     };
     int n = sizeof cases / sizeof cases[0];

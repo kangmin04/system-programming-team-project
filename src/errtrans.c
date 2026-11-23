@@ -36,12 +36,15 @@ int err_load(const char *path)
             break;
 
         line[strcspn(line, "\n")] = '\0';
-        if(line[0] == '\0' || line[0] == '#') continue;
+        if (line[0] == '\0' || line[0] == '#')
+            continue;
 
-        char* tab = strchr(line, '\t');
-        if(tab == NULL) continue;
+        char *tab = strchr(line, '\t');
+        if (tab == NULL)
+            continue;
         *tab = '\0'; // 탭 자리 기준으로 끊어버림. 탭 앞은 패턴, 탭 뒤(tab+1)는 설명
-        if(line[0] == '\0') continue;
+        if (line[0] == '\0')
+            continue;
 
         // line버퍼는 다음 줄 읽을 때 덮어씌워지니, 내용을 새 메모리에 복사해서 보관한다. strdup = malloc(strlen + 1) + strcpy
         // 문자열을 따로 오래 보관하려면 strdup 사용.
@@ -55,14 +58,14 @@ int err_load(const char *path)
             break; /* 메모리 부족. 지금까지 읽은 것만 쓴다 */
         }
         n_dict++;
-
     }
     free(line);
     fclose(fp);
     return n_dict;
 }
 
-void err_free(void){
+void err_free(void)
+{
     for (int i = 0; i < n_dict; i++) {
         free(dict[i].pattern);
         free(dict[i].desc);
@@ -74,8 +77,8 @@ void err_free(void){
 
 /* ② 사전 대조 */
 
-// hay에서 neelde 찾음. 마지막에 나온는거로 ... 
-// strstr은 "처음" 나오는 위치만 알려주니, 찾은 자리 한 칸 뒤부터 다시 찾는 걸 반복. 
+// hay에서 neelde 찾음. 마지막에 나온는거로 ...
+// strstr은 "처음" 나오는 위치만 알려주니, 찾은 자리 한 칸 뒤부터 다시 찾는 걸 반복.
 // 더 이상 안 나올 때 직전에 찾은 자리(last)가 마지막 위치
 // 예: hay = "a: Permission denied\nb: Permission denied" → 두 번째 "Permission" 자리
 static const char *last_strstr(const char *hay, const char *needle)
@@ -93,9 +96,9 @@ static const char *last_strstr(const char *hay, const char *needle)
 int err_explain(const char *errbuf, int status, char *out, size_t cap)
 {
     const char *best_desc = NULL; // 지금까지 고른 설명
-    const char *best_pos = NULL;  // 그 설명의 패턴이 errbuf 어디에 있었는지 (뒤일수록 우선)
+    const char *best_pos = NULL; // 그 설명의 패턴이 errbuf 어디에 있었는지 (뒤일수록 우선)
 
-    if (cap > 0) 
+    if (cap > 0)
         out[0] = '\0'; // 아무것도 못 찾았을 때도 out이 빈 문자열이 되게 먼저 비움!
     if (status == 0 || errbuf == NULL)
         return 0; // 성공한 명령(0)은 stderr에 경고가 있어도 번역하지 않음
@@ -107,7 +110,7 @@ int err_explain(const char *errbuf, int status, char *out, size_t cap)
         /* 그 위치가 best_pos보다 뒤면 best_pos, best_desc 갱신 */
         // 포인터끼리 > 비교가 되는 이유: pos, best_pos 둘 다 같은 배열(errbuf) 안을 가리키니
         // 주소가 클수록 문자열에서 뒤쪽이다.
-        // 왜 "뒤"를 고르나: 앞쪽 에러는 연쇄로 생긴 경우가 많고, 마지막 에러가 실제 원인일 때가 많음!!! 
+        // 왜 "뒤"를 고르나: 앞쪽 에러는 연쇄로 생긴 경우가 많고, 마지막 에러가 실제 원인일 때가 많음!!!
         // (사전 순서대로 첫 번째 걸린 걸 쓰면 errors.tsv 줄 순서에 따라 결과가 바뀌어 버린다)
         if (pos != NULL && (best_pos == NULL || pos > best_pos)) {
             best_pos = pos;
@@ -128,7 +131,7 @@ int err_explain(const char *errbuf, int status, char *out, size_t cap)
 void err_keep_tail(char *buf, size_t cap, size_t *len, const char *data, size_t n)
 {
 
-    // 왜 "끝"만 남기나: 에러 원인은 보통 출력의 마지막에 나옴 
+    // 왜 "끝"만 남기나: 에러 원인은 보통 출력의 마지막에 나옴
     // stderr가 수 MB여도 메모리는 cap(4KB)만 쓰고, 마지막 에러는 놓치지 않음
     if (cap == 0)
         return; // '\0' 자리조차 없으면 아무것도 못 한다 (아래 cap-1이 거대한 수가 되는 것도 막음)
@@ -166,7 +169,7 @@ void err_keep_tail(char *buf, size_t cap, size_t *len, const char *data, size_t 
 /* 가로채지 않을 프로그램  */
 
 // 화면을 직접 그리는 프로그램들. 이런 프로그램의 stderr를 파이프로 바꾸면
-// 화면 제어가 꼬이거나(vim 경고 등) 터미널인지 검사해서 동작이 달라질 수 있어서 아예 건드리지 말자. 
+// 화면 제어가 꼬이거나(vim 경고 등) 터미널인지 검사해서 동작이 달라질 수 있어서 아예 건드리지 말자.
 // 끝의 NULL은 "목록 끝" 표시. 개수를 따로 안 세고 NULL 만날 때까지 돈다.
 static const char *const no_capture[] = {
     "vim", "vi", "nano", "top", "htop", "less", "more", "man", NULL,
@@ -234,8 +237,8 @@ static int edit_distance(const char *a, const char *b)
         for (int j = 1; j <= lb; j++) {
             // 문자열은 0부터, 표는 1부터 세서 i번째 글자 = a[i-1]
             int cost = (a[i - 1] != b[j - 1]); // 같으면 0(그냥 통과), 다르면 1(바꾸기)
-            d[i][j] = min3(d[i - 1][j] + 1,         // a의 i번째 글자 삭제
-                           d[i][j - 1] + 1,         // b의 j번째 글자 삽입
+            d[i][j] = min3(d[i - 1][j] + 1,    // a의 i번째 글자 삭제
+                           d[i][j - 1] + 1,    // b의 j번째 글자 삽입
                            d[i - 1][j - 1] + cost); // 바꾸기 (같으면 공짜)
 
             // 이웃한 두 글자가 뒤바뀐 경우(sl ↔ ls)를 1번으로 친다 (Damerau 방식)
