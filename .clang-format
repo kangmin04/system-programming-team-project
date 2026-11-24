@@ -1,0 +1,13 @@
+# 팀 공용 C 코드 형식 규칙
+# 사용법: make format (자동 정리), make format-check (검사만)
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+BreakBeforeBraces: Linux          # 함수 중괄호만 다음 줄, if/for는 같은 줄
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+ReflowComments: false             # 주석은 쓴 그대로 둔다 (ASCII 그림, 긴 설명 보호)
+SortIncludes: Never               # include 순서는 사람이 정한 대로
+AlignTrailingComments: true
