@@ -86,7 +86,7 @@ void shell_init_signals(void)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sigint;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;                 /* SA_RESTART 없음: 일부러 */
+    sa.sa_flags = 0; /* SA_RESTART 없음: 일부러 */
     sigaction(SIGINT, &sa, NULL);
 
     signal(SIGQUIT, SIG_IGN);
@@ -104,7 +104,7 @@ void shell_init_signals(void)
  * SIG_IGN은 exec 뒤에도 남는다. SIGPIPE도 되돌린다(yes | head 에서 yes가 끝나야 하므로). */
 static void child_reset_signals(void)
 {
-    signal(SIGINT,  SIG_DFL);
+    signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
     signal(SIGTSTP, SIG_DFL);
     signal(SIGTTOU, SIG_DFL);
@@ -149,9 +149,8 @@ static int redirect_fd(const char *path, int flags, int target)
  *   errpipe   : stderr 가로채기용 파이프 (안 쓰면 {-1, -1})
  *   jc        : 1이면 프로세스 그룹과 터미널을 다룬다 (F2)
  *   pgid      : 들어갈 그룹 번호. 0이면 내가 그룹장 (첫 명령) */
-static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd,
-                      const int errpipe[2], const struct launch_opts *o,
-                      int jc, pid_t pgid)
+static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd, const int errpipe[2],
+                      const struct launch_opts *o, int jc, pid_t pgid)
 {
     /* F2: 새 그룹에 들어가고, 첫 명령이면 터미널을 우리 그룹으로 가져온다.
      * 부모도 같은 일을 한다. fork 뒤 누가 먼저 돌지 몰라서 양쪽에서 부른다.
@@ -167,8 +166,8 @@ static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd,
     if (unused_fd >= 0)
         close(unused_fd);
 
-    move_fd(in_fd, STDIN_FILENO);       /* 앞 명령의 출력 -> 내 입력 */
-    move_fd(out_fd, STDOUT_FILENO);     /* 내 출력 -> 뒤 명령의 입력 */
+    move_fd(in_fd, STDIN_FILENO);   /* 앞 명령의 출력 -> 내 입력 */
+    move_fd(out_fd, STDOUT_FILENO); /* 내 출력 -> 뒤 명령의 입력 */
 
     if (errpipe[1] >= 0) {
         close(errpipe[0]);
@@ -286,7 +285,7 @@ static int wait_child(const pid_t *pids, int idx, int n, pid_t pgid, int *stoppe
         }
         if (WIFSTOPPED(st)) {
             if (pgid > 0)
-                kill(-pgid, SIGCONT);            /* 그룹 전체에 (pid 앞의 - 는 "그룹") */
+                kill(-pgid, SIGCONT); /* 그룹 전체에 (pid 앞의 - 는 "그룹") */
             else
                 for (int j = idx; j < n; j++)
                     kill(pids[j], SIGCONT);
@@ -323,12 +322,11 @@ static void report_signal_death(int code)
  * 공개 함수
  * ------------------------------------------------------------------------- */
 
-int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
-                  char *errbuf, size_t errcap)
+int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf, size_t errcap)
 {
-    pid_t pids[MAX_CMDS];          /* 규칙 1: malloc 없이 고정 배열 */
-    pid_t pgid = 0;                /* 명령들이 들어갈 프로세스 그룹. 첫 자식의 pid */
-    int errpipe[2] = { -1, -1 };
+    pid_t pids[MAX_CMDS]; /* 규칙 1: malloc 없이 고정 배열 */
+    pid_t pgid = 0;       /* 명령들이 들어갈 프로세스 그룹. 첫 자식의 pid */
+    int errpipe[2] = {-1, -1};
     int capture, jc, have_tty;
     int prev_read = -1, spawned = 0, failed = 0, code = 0, stopped = 0;
     struct termios saved_tty;
@@ -356,17 +354,16 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
     /* F2: 내가 지금 터미널의 주인(포그라운드)인지.
      * 주인일 때만 터미널 설정을 저장하고(play_again4의 tty_mode(0)),
      * shell_init_signals까지 불렀으면 프로세스 그룹과 터미널을 다룬다(jc). */
-    have_tty = isatty(STDIN_FILENO)
-            && tcgetpgrp(STDIN_FILENO) == getpgrp()
-            && tcgetattr(STDIN_FILENO, &saved_tty) == 0;
+    have_tty = isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) == getpgrp() &&
+               tcgetattr(STDIN_FILENO, &saved_tty) == 0;
     jc = have_tty && signals_ready;
 
     for (int i = 0; i < pl->n; i++) {
         int last = (i == pl->n - 1);
-        int fd[2] = { -1, -1 };
+        int fd[2] = {-1, -1};
         pid_t pid;
 
-        if (!last && pipe(fd) < 0) {            /* 마지막 명령 뒤에는 pipe가 없다 */
+        if (!last && pipe(fd) < 0) { /* 마지막 명령 뒤에는 pipe가 없다 */
             perror("safesh: pipe");
             failed = 1;
             break;
@@ -375,12 +372,15 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
         pid = fork();
         if (pid < 0) {
             perror("safesh: fork");
-            if (!last) { close(fd[0]); close(fd[1]); }
+            if (!last) {
+                close(fd[0]);
+                close(fd[1]);
+            }
             failed = 1;
             break;
         }
 
-        if (pid == 0)                           /* 자식: 돌아오지 않는다 */
+        if (pid == 0) /* 자식: 돌아오지 않는다 */
             run_child(&pl->cmds[i], prev_read, fd[1], fd[0], errpipe, o, jc, pgid);
 
         /* 부모 */
@@ -390,7 +390,7 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
          * 반드시 setpgid 뒤에 tcsetpgrp. 순서가 반대면 그룹이 아직 없어서 실패한다. */
         if (jc) {
             if (pgid == 0)
-                pgid = pid;                     /* 첫 자식이 그룹장 */
+                pgid = pid; /* 첫 자식이 그룹장 */
             setpgid(pid, pgid);
             if (i == 0)
                 tcsetpgrp(STDIN_FILENO, pgid);
@@ -401,7 +401,7 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
             close(prev_read);
         if (!last) {
             close(fd[1]);
-            prev_read = fd[0];                  /* 다음 명령이 읽을 쪽 */
+            prev_read = fd[0]; /* 다음 명령이 읽을 쪽 */
         } else {
             prev_read = -1;
         }
@@ -440,5 +440,5 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o,
         report_signal_death(code);
     }
 
-    return failed ? 1 : code;   /* 규칙 3: 셸 내부 실패는 1 */
+    return failed ? 1 : code; /* 규칙 3: 셸 내부 실패는 1 */
 }
