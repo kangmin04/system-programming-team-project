@@ -1,7 +1,15 @@
 #ifndef LINEEDIT_H
 #define LINEEDIT_H
 #include <stddef.h>
-/* Return: >=0 byte length; -1 EOF (Ctrl+D on empty input); -2 interrupted (Ctrl+C). */
+
+/* read_line 반환값 (0 이상이면 읽은 줄의 바이트 수) */
+enum {
+    LINE_EOF = -1,  /* 빈 줄에서 Ctrl+D */
+    LINE_INTR = -2, /* Ctrl+C로 입력 취소 */
+    LINE_TIMELINE = -3 /* F2(또는 F7): 변경 타임라인을 열어 달라는 요청. out은 빈 문자열 */
+};
+
+/* Return: >=0 byte length; LINE_EOF, LINE_INTR, LINE_TIMELINE (see above). */
 int read_line(const char *prompt, char *out, size_t cap);
 /* Returns candidate count; copies up to max candidates into out. */
 int complete_candidates(const char *prefix, int command_position, char out[][256], int max);

@@ -88,6 +88,63 @@ static int utfbytes(unsigned char c)
 {
     return c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
 }
+
+enum { K_NONE, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_DELETE, K_TIMELINE };
+
+/* ESC 뒤에 오는 바이트를 시퀀스 끝까지 읽어서 키 하나로 바꾼다.
+ * 모르는 키도 끝까지 읽어 버려야 "8~" 같은 찌꺼기가 입력 줄에 글자로 들어가지 않는다.
+ *   ESC [ <숫자;숫자> <끝글자>  (CSI)  방향키 ESC[A, Delete ESC[3~, F2 ESC[12~, F7 ESC[18~
+ *   ESC O <글자>                (SS3)  xterm 계열 F1~F4. F2는 ESC O Q
+ *   ESC [ [ <글자>                     리눅스 콘솔 F1~F5. F2는 ESC [ [ B */
+static int read_escape(void)
+{
+    unsigned char a, b;
+    int param = 0, first = 1;
+
+    if (read(STDIN_FILENO, &a, 1) != 1)
+        return K_NONE;
+    if (a == 'O') {
+        if (read(STDIN_FILENO, &b, 1) != 1)
+            return K_NONE;
+        return b == 'Q' ? K_TIMELINE : K_NONE;
+    }
+    if (a != '[')
+        return K_NONE;
+    if (read(STDIN_FILENO, &b, 1) != 1)
+        return K_NONE;
+    if (b == '[') {
+        if (read(STDIN_FILENO, &b, 1) != 1)
+            return K_NONE;
+        return b == 'B' ? K_TIMELINE : K_NONE;
+    }
+    /* 숫자와 ';'가 이어지다가 0x40~0x7E 글자 하나로 끝난다. 첫 숫자만 쓴다 (ESC[1;5C도 오른쪽) */
+    while ((b >= '0' && b <= '9') || b == ';') {
+        if (b == ';')
+            first = 0;
+        else if (first && param < 1000)
+            param = param * 10 + (b - '0');
+        if (read(STDIN_FILENO, &b, 1) != 1)
+            return K_NONE;
+    }
+    switch (b) {
+    case 'A':
+        return K_UP;
+    case 'B':
+        return K_DOWN;
+    case 'C':
+        return K_RIGHT;
+    case 'D':
+        return K_LEFT;
+    case '~':
+        if (param == 3)
+            return K_DELETE;
+        if (param == 12 || param == 18)
+            return K_TIMELINE;
+        return K_NONE;
+    default:
+        return K_NONE;
+    }
+}
 int read_line(const char *prompt, char *out, size_t cap)
 {
     if (!prompt)
@@ -145,35 +202,31 @@ int read_line(const char *prompt, char *out, size_t cap)
                 cur = st;
             }
         } else if (c == 27) {
-            unsigned char a, b;
-            if (read(STDIN_FILENO, &a, 1) != 1)
-                continue;
-            if (a == '[') {
-                if (read(STDIN_FILENO, &b, 1) != 1)
-                    continue;
-                if (b == 'D')
-                    cur = previous(out, cur);
-                else if (b == 'C')
-                    cur = following(out, cur, len);
-                else if (b == 'A' && hcount) {
-                    if (histidx == hcount)
-                        snprintf(scratch, sizeof scratch, "%s", out);
-                    if (histidx > 0)
-                        histidx--;
-                    snprintf(out, cap, "%s", history[histidx]);
-                    len = cur = strlen(out);
-                } else if (b == 'B' && histidx < hcount) {
-                    histidx++;
-                    snprintf(out, cap, "%s", histidx == hcount ? scratch : history[histidx]);
-                    len = cur = strlen(out);
-                } else if (b == '3') {
-                    unsigned char tilde;
-                    if (read(STDIN_FILENO, &tilde, 1) == 1 && tilde == '~' && cur < len) {
-                        size_t end = following(out, cur, len);
-                        memmove(out + cur, out + end, len - end + 1);
-                        len -= end - cur;
-                    }
-                }
+            int key = read_escape();
+            if (key == K_LEFT)
+                cur = previous(out, cur);
+            else if (key == K_RIGHT)
+                cur = following(out, cur, len);
+            else if (key == K_UP && hcount) {
+                if (histidx == hcount)
+                    snprintf(scratch, sizeof scratch, "%s", out);
+                if (histidx > 0)
+                    histidx--;
+                snprintf(out, cap, "%s", history[histidx]);
+                len = cur = strlen(out);
+            } else if (key == K_DOWN && histidx < hcount) {
+                histidx++;
+                snprintf(out, cap, "%s", histidx == hcount ? scratch : history[histidx]);
+                len = cur = strlen(out);
+            } else if (key == K_DELETE && cur < len) {
+                size_t end = following(out, cur, len);
+                memmove(out + cur, out + end, len - end + 1);
+                len -= end - cur;
+            } else if (key == K_TIMELINE) {
+                len = cur = 0;
+                out[0] = 0;
+                result = LINE_TIMELINE;
+                break;
             }
         } else if (c == '\t') {
             size_t st = cur;
@@ -223,6 +276,8 @@ int read_line(const char *prompt, char *out, size_t cap)
         }
         draw(prompt, out, len, cur, current_hint(out, len));
     }
+    /* 힌트 줄을 지우고 나간다. 안 지우면 명령 출력이 힌트 글자 위에 겹쳐 찍혀 찌꺼기가 남는다 */
+    draw(prompt, out, len, len, NULL);
     tcsetattr(STDIN_FILENO, TCSADRAIN, &old);
     printf("\n");
     fflush(stdout);

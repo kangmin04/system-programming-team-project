@@ -25,7 +25,9 @@ static const struct {
              {"clear", "화면 지우기"},
              {"exit", "셸 종료"},
              {"undo", "최근 변경 되돌리기"},
-             {"되돌리기", "최근 변경 되돌리기"}};
+             {"되돌리기", "최근 변경 되돌리기"},
+             {"timeline", "변경 타임라인 열기 (F2)"},
+             {"타임라인", "변경 타임라인 열기 (F2)"}};
 const char *line_hint(const char *cmd)
 {
     for (size_t i = 0; i < sizeof hints / sizeof *hints; i++)
