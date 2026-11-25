@@ -1,0 +1,212 @@
+/*
+ * test_undo.c — undo.c 혼자 테스트
+ *
+ * 빌드: gcc -Wall -Wextra -g -Iinclude -pthread -o build/test_undo tests/test_undo.c src/undo.c
+ * 임시 폴더를 만들어 그 안에서만 파일을 만들고 지운다. SAFESH_HOME도 그 안을 쓴다.
+ */
+#include "undo.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int pass, fail;
+
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (cond) {                                                                                \
+            pass++;                                                                                \
+            printf("PASS  %s\n", msg);                                                             \
+        } else {                                                                                   \
+            fail++;                                                                                \
+            printf("FAIL  %s  (%s:%d)\n", msg, __FILE__, __LINE__);                                \
+        }                                                                                          \
+    } while (0)
+
+/* 파서 대신 손으로 Pipeline을 채운다. 토큰은 공백 하나로 구분, | < > >> 지원 */
+static void mk(Pipeline *pl, const char *line)
+{
+    memset(pl, 0, sizeof *pl);
+    snprintf(pl->buf, sizeof pl->buf, "%s", line);
+    pl->n = 1;
+    Cmd *c = &pl->cmds[0];
+    int argc = 0;
+
+    for (char *t = strtok(pl->buf, " "); t; t = strtok(NULL, " ")) {
+        if (strcmp(t, "|") == 0) {
+            c = &pl->cmds[pl->n++];
+            argc = 0;
+        } else if (strcmp(t, ">") == 0 || strcmp(t, ">>") == 0) {
+            c->append = (t[1] == '>');
+            c->out = strtok(NULL, " ");
+        } else if (strcmp(t, "<") == 0) {
+            c->in = strtok(NULL, " ");
+        } else {
+            c->argv[argc++] = t;
+        }
+    }
+}
+
+static void put(const char *name, const char *text)
+{
+    FILE *f = fopen(name, "w");
+    fputs(text, f);
+    fclose(f);
+}
+
+static int has(const char *name, const char *text)
+{
+    char buf[256] = "";
+    FILE *f = fopen(name, "r");
+    if (!f)
+        return 0;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    return strcmp(buf, text) == 0;
+}
+
+static int exists(const char *name)
+{
+    struct stat st;
+    return lstat(name, &st) == 0;
+}
+
+static int ends_with(const char *s, const char *tail)
+{
+    size_t a = strlen(s), b = strlen(tail);
+    return a >= b && strcmp(s + a - b, tail) == 0;
+}
+
+static UndoPlan P;
+
+static int plan(const char *line)
+{
+    Pipeline pl;
+    mk(&pl, line);
+    undo_plan(&pl, &P);
+    return P.n;
+}
+
+/* 분석 → 백업 → 진짜 실행(system) */
+static int run(const char *line)
+{
+    Pipeline pl;
+    mk(&pl, line);
+    undo_plan(&pl, &P);
+    int id = undo_backup(&P, line);
+    if (id >= 0 && system(line) == -1)
+        return -1;
+    return id;
+}
+
+static void test_plan(void)
+{
+    printf("── ① undo_plan ──\n");
+    put("a", "A");
+    put("b", "B");
+    put("c", "C");
+    mkdir("project", 0755);
+    mkdir("dir", 0755);
+
+    CHECK(plan("rm a b c") == 3 && P.items[0].kind == CH_DEL, "rm a b c → 지움 3건");
+    CHECK(plan("rm -rf project/") == 1 && ends_with(P.items[0].path, "/project"),
+          "rm -rf project/ → 지움 1건, 옵션 제외, 끝 / 제거");
+    CHECK(plan("rm project") == 0, "rm 폴더 (-r 없음) → 0건");
+    CHECK(plan("rm 없는파일") == 0, "rm 없는 파일 → 0건");
+    CHECK(plan("/bin/rm a") == 1, "/bin/rm a → rm으로 인식");
+    CHECK(plan("rm -- -x a") == 1, "rm -- 뒤는 파일 이름");
+    CHECK(plan("mv a b") == 1 && P.items[0].kind == CH_MOVE && ends_with(P.items[0].dest, "/b"),
+          "mv a b → 옮김 1건");
+    plan("mv a dir/");
+    CHECK(P.n == 0 && P.unsupported == 1, "mv a 폴더/ → 지원 X");
+    plan("mv a b c dir");
+    CHECK(P.n == 0 && P.unsupported == 1, "mv 인자 3개 이상 → 지원 X");
+    CHECK(plan("cp a new") == 1 && P.items[0].kind == CH_NEW, "cp a new(없음) → 새로 생김");
+    CHECK(plan("cp a b") == 1 && P.items[0].kind == CH_MOD, "cp a b(있음) → 내용 바뀜");
+    CHECK(plan("echo hi > out.txt") == 1 && P.items[0].kind == CH_NEW, "> 없는 파일 → 새로 생김");
+    CHECK(plan("echo hi >> a") == 1 && P.items[0].kind == CH_MOD, ">> 있는 파일 → 내용 바뀜");
+    CHECK(plan("cat a") == 0, "cat a → 0건");
+    CHECK(plan("cat < a | grep x > b") == 1 && ends_with(P.items[0].path, "/b"),
+          "cat < a | grep x > b → b만 1건");
+    plan("sudo rm a");
+    CHECK(P.unsupported == 1, "sudo rm a → 되돌릴 수 없음 표시");
+    plan("rm --no-preserve-root a");
+    CHECK(P.unsupported == 1, "해석 못 하는 옵션 → 되돌릴 수 없음 표시");
+    plan("cp -r project new");
+    CHECK(P.n == 0 && P.unsupported == 1, "cp -r → 지원 X");
+    plan("cp a dir");
+    CHECK(P.n == 0 && P.unsupported == 1, "cp a 폴더 → 지원 X");
+}
+
+static void test_roundtrip(void)
+{
+    printf("── ②③ 백업 → 실행 → 되돌리기 ──\n");
+    put("a", "A");
+    put("b", "B");
+
+    run("rm a");
+    CHECK(!exists("a"), "rm a 실행됨");
+    CHECK(undo_last() > 0 && has("a", "A"), "되돌리기 → a 복구");
+
+    mkdir("project/sub", 0755);
+    put("project/sub/f", "F");
+    run("rm -rf project");
+    CHECK(undo_last() > 0 && has("project/sub/f", "F"), "rm -rf 폴더 → 안쪽 파일까지 복구");
+
+    run("mv a b");
+    CHECK(has("b", "A") && !exists("a"), "mv a b 실행됨 (b 덮임)");
+    CHECK(undo_last() > 0 && has("a", "A") && has("b", "B"), "되돌리기 → a 복귀, 덮인 b 복구");
+
+    run("cp a b");
+    CHECK(has("b", "A"), "cp a b 실행됨");
+    CHECK(undo_last() > 0 && has("b", "B"), "되돌리기 → b 원래 내용");
+
+    run("cp a new");
+    CHECK(undo_last() > 0 && !exists("new"), "cp a new 되돌리기 → new 삭제");
+
+    run("echo hi > a");
+    CHECK(undo_last() > 0 && has("a", "A"), "> 덮어쓰기 되돌리기");
+
+    run("echo hi >> a");
+    CHECK(undo_last() > 0 && has("a", "A"), ">> 덧붙이기 되돌리기");
+
+    run("echo x > out.txt");
+    CHECK(undo_last() > 0 && !exists("out.txt"), "> 새 파일 되돌리기 → 삭제");
+
+    /* 여러 번 쌓고 거꾸로 하나씩 */
+    run("cp a c1");
+    run("cp a c2");
+    run("rm b");
+    CHECK(undo_last() > 0 && has("b", "B") && exists("c2"), "1번째 되돌리기 → rm b만");
+    CHECK(undo_last() > 0 && !exists("c2") && exists("c1"), "2번째 되돌리기 → c2만");
+    CHECK(undo_last() > 0 && !exists("c1"), "3번째 되돌리기 → c1");
+    CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
+
+    CHECK(run("cat a > /dev/null") == 0, "바뀌는 게 없는 명령 → 백업 안 함(0)");
+}
+
+int main(void)
+{
+    char dir[] = "/tmp/test_undo_XXXXXX", home[600], cmd[700];
+
+    if (!mkdtemp(dir) || chdir(dir) < 0) {
+        perror("임시 폴더");
+        return 1;
+    }
+    snprintf(home, sizeof home, "%s/.safesh", dir);
+    setenv("SAFESH_HOME", home, 1);
+
+    test_plan();
+    test_roundtrip();
+
+    printf("\n%d PASS, %d FAIL\n", pass, fail);
+    if (chdir("/") == 0) {
+        snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+        if (system(cmd) != 0)
+            fprintf(stderr, "임시 폴더 정리 실패: %s\n", dir);
+    }
+    return fail ? 1 : 0;
+}
