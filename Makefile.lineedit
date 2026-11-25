@@ -1,0 +1,12 @@
+CC ?= gcc
+CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -g
+CPPFLAGS += -Iinclude
+.PHONY: lineedit-test lineedit-demo
+lineedit-test:
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CPPFLAGS) src/complete.c tests/test_complete.c -o build/test_complete
+	./build/test_complete
+lineedit-demo:
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CPPFLAGS) src/complete.c src/lineedit.c tests/test_lineedit.c -o build/test_lineedit
+	./build/test_lineedit
