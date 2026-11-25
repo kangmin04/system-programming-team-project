@@ -1,0 +1,22 @@
+# 에러 사전 (D 담당). 한 줄에 "영어 패턴<TAB>한국어 설명". '#' 줄은 주석.
+# 탭이 스페이스로 바뀌지 않게 주의! (vim에서 :set list 로 ^I 가 보이는지 확인)
+No such file or directory	그런 파일이나 폴더가 없어요. 경로와 철자를 확인하세요 (ls로 목록 보기)
+Permission denied	권한이 없어요. ls -l로 권한을 확인하고, 필요하면 chmod를 쓰세요
+Is a directory	폴더예요. 폴더를 다루려면 -r 옵션이 필요할 수 있어요
+Directory not empty	폴더가 비어 있지 않아요. 안을 먼저 비우거나 rm -r을 쓰세요
+Not a directory	폴더가 아니라 파일이에요. 경로 중간에 파일 이름이 끼어 있지 않은지 보세요
+File exists	같은 이름이 이미 있어요. 다른 이름을 쓰거나 기존 것을 먼저 옮기세요
+Operation not permitted	이 작업은 허용되지 않아요. 관리자 권한이 필요한 작업일 수 있어요
+Read-only file system	읽기 전용 영역이라 고칠 수 없어요
+No space left on device	디스크가 꽉 찼어요. df -h로 남은 공간을 확인하세요
+Argument list too long	인자가 너무 많아요. * 가 파일을 너무 많이 펼쳤을 수 있어요
+File name too long	파일 이름이 너무 길어요
+Too many levels of symbolic links	심볼릭 링크가 서로를 가리키며 돌고 있어요
+Device or resource busy	다른 프로그램이 쓰고 있어서 지금은 할 수 없어요
+Invalid argument	인자 값이 잘못됐어요. 명령 사용법(man)을 확인하세요
+invalid option	없는 옵션이에요. --help로 쓸 수 있는 옵션을 확인하세요
+unrecognized option	없는 옵션이에요. --help로 쓸 수 있는 옵션을 확인하세요
+missing operand	파일 이름 같은 인자가 빠졌어요. 예: rm 파일이름
+missing destination file operand	복사/이동할 목적지가 빠졌어요. 예: cp 원본 대상
+are the same file	원본과 목적지가 같은 파일이에요
+Name or service not known	인터넷 주소(호스트 이름)를 찾을 수 없어요. 철자와 네트워크 연결을 확인하세요
