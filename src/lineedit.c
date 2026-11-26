@@ -55,7 +55,9 @@ static void draw(const char *prompt, const char *buf, size_t len, size_t cur, co
     printf("\r\033[J%s%.*s", prompt, (int)len, buf);
     if (hint && *hint)
         printf("\n\033[2m힌트: %s\033[0m", hint);
-    printf("\r\033[%dA", hint && *hint ? 1 : 0); /* return to prompt line */
+    printf("\r");
+    if (hint && *hint)
+        printf("\033[1A"); /* 힌트 줄을 그렸을 때만 한 줄 위로 */
     int width = columns(prompt, strlen(prompt)) + columns(buf, cur);
     if (width)
         printf("\033[%dC", width);
