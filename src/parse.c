@@ -1,4 +1,4 @@
-/* parse.c — 입력 한 줄을 Pipeline 구조체로 바꾸는 파서 (F1, 담당: 유다경)
+/* parse.c — 입력 한 줄을 Pipeline 구조체로 바꾸는 파서 (F1)
  *
  * 예: ls -l *.c | grep main > out.txt
  *   cmds[0] = { argv = {"ls", "-l", "a.c", "b.c", NULL} }

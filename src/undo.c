@@ -1,5 +1,5 @@
 /*
- * undo.c — F5 되돌리기 (D 담당)
+ * undo.c — F5 되돌리기
  *
  * 흐름: undo_plan(메모) → undo_backup(백업 + 저널) → [execute가 실행] → undo_last(복구)
  * 규칙: main 없음. 밖에서 부르는 건 undo.h의 3개뿐 → 나머지는 전부 static

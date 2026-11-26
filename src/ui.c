@@ -1,5 +1,5 @@
 /*
- * ui.c — 안내 문구 출력                                             담당: 김강민 (A)
+ * ui.c — 안내 문구 출력
  */
 #include <stdarg.h>
 #include <stdio.h>
