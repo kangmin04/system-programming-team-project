@@ -1,4 +1,4 @@
-/* exec.c — 실행기 (F1 명령 실행) + Ctrl+C 안전 처리 (F2)        담당: 정한희
+/* exec.c — 실행기 (F1 명령 실행) + Ctrl+C 안전 처리 (F2)
  *
  * ===========================================================================
  * F1. 파서가 만든 Pipeline을 받아서 fork / exec / pipe / dup2로 실행한다.
@@ -83,10 +83,12 @@ void shell_init_signals(void)
 {
     struct sigaction sa;
 
-    memset(&sa, 0, sizeof sa);
+    memset(&sa, 0, sizeof sa); // sigaction 구조체 전체를 0으로 (쓰레기 값 방지)
     sa.sa_handler = on_sigint;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0; /* SA_RESTART 없음: 일부러 */
+    sigemptyset(&sa.sa_mask); // 핸들러 실행 중 추가로 막을 시그널 없음
+    sa.sa_flags = 0;          /* SA_RESTART 없음: 있었다면 끊겨도 자동 재시작 */
+    // SIG_DFL, SIG_IGN은 exec 후에도 설정 그대론데, 핸들러 방식만 exec 후에 SIG_DFL로 바뀐다.
+    // (자식이 Ctrl+C 받은 건 무시되면 안 되기에)
     sigaction(SIGINT, &sa, NULL);
 
     signal(SIGQUIT, SIG_IGN);
@@ -119,8 +121,15 @@ static int isolate_prepare(const Cmd *c)
 }
 
 /* from을 to 번호로 옮기고 원래 fd는 닫는다. */
+/*
+          0        1          2        3
+open 후   [터미널] [터미널]   [파이프]  [a.txt]
+dup2(3,1)[터미널] [a.txt]   [파이프]  [a.txt]   1번이 가리키던 터미널을 끊고 3번과 같은 곳을 가리킴
+close(3) [터미널] [a.txt]   [파이프]  [ 빈칸 ]   이제 a.txt는 1번으로만 열려 있음
+*/
 static void move_fd(int from, int to)
 {
+    // open이 이미 원하는 번호(to)를 줬으면 옮길 필요 없음. 여기서 close하면 방금 연 파일이 닫혀 버림
     if (from < 0 || from == to)
         return;
     if (dup2(from, to) < 0) {
@@ -133,7 +142,7 @@ static void move_fd(int from, int to)
 /* path를 열어서 target(0 또는 1)에 붙인다. 실패하면 -1. */
 static int redirect_fd(const char *path, int flags, int target)
 {
-    int fd = open(path, flags, 0644);
+    int fd = open(path, flags, 0644); // 가장 낮은 fd를 받음
     if (fd < 0) {
         fprintf(stderr, "safesh: %s: %s\n", path, strerror(errno));
         return -1;
@@ -178,7 +187,7 @@ static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd, const 
     if (c->in && redirect_fd(c->in, O_RDONLY, STDIN_FILENO) < 0)
         _exit(1);
 
-    if (c->out) {
+    if (c->out) { // > 인 경우다. out의 파일에 출력을 적어야하니 파일을 열거나 만들어야함. (>면 O_TRUNC, >>면 O_APPEND)
         int flags = O_WRONLY | O_CREAT | (c->append ? O_APPEND : O_TRUNC);
         if (redirect_fd(c->out, flags, STDOUT_FILENO) < 0)
             _exit(1);
@@ -278,12 +287,13 @@ static int wait_child(const pid_t *pids, int idx, int n, pid_t pgid, int *stoppe
 
     for (;;) {
         if (waitpid(pids[idx], &st, WUNTRACED) < 0) {
+            // 기다리는 도중에 셸에 시그널이 오면 waitpid가 -1 리턴하고 errno = EINTR이 됨
             if (errno == EINTR)
                 continue;
             perror("safesh: waitpid");
             return 1;
         }
-        if (WIFSTOPPED(st)) {
+        if (WIFSTOPPED(st)) { // 자식이 Ctrl + Z로 멈춤 상태가 된 경우
             if (pgid > 0)
                 kill(-pgid, SIGCONT); /* 그룹 전체에 (pid 앞의 - 는 "그룹") */
             else
@@ -296,7 +306,7 @@ static int wait_child(const pid_t *pids, int idx, int n, pid_t pgid, int *stoppe
     }
     if (WIFEXITED(st))
         return WEXITSTATUS(st);
-    if (WIFSIGNALED(st))
+    if (WIFSIGNALED(st)) // 시그널을 받고 죽은 경우
         return 128 + WTERMSIG(st);
     return 1;
 }
@@ -363,7 +373,11 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf,
         int fd[2] = {-1, -1};
         pid_t pid;
 
-        if (!last && pipe(fd) < 0) { /* 마지막 명령 뒤에는 pipe가 없다 */
+        /*
+            - 마지막 명령 뒤에는 pipe가 없다 (last가 1)
+            - pipe 명령이면 fd[0] = 3, fd[1] = 4 할당됨
+        */
+        if (!last && pipe(fd) < 0) {
             perror("safesh: pipe");
             failed = 1;
             break;
@@ -380,11 +394,12 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf,
             break;
         }
 
+        // 만약 pipe로 명령 2번째라면, 부모쪽에서 읽는 쪽을 다음에 넘기고자 prev_read에 저장해뒀음. 이걸 넘기는 것
         if (pid == 0) /* 자식: 돌아오지 않는다 */
             run_child(&pl->cmds[i], prev_read, fd[1], fd[0], errpipe, o, jc, pgid);
 
         /* 부모 */
-        pids[spawned++] = pid;
+        pids[spawned++] = pid; // waitpid로 자식 끝날때까지 기다리기위해 pid 저장함
 
         /* F2: 자식을 그룹에 넣고, 첫 명령이면 터미널을 그 그룹에 넘긴다.
          * 반드시 setpgid 뒤에 tcsetpgrp. 순서가 반대면 그룹이 아직 없어서 실패한다. */
@@ -400,8 +415,8 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf,
         if (prev_read >= 0)
             close(prev_read);
         if (!last) {
-            close(fd[1]);
-            prev_read = fd[0]; /* 다음 명령이 읽을 쪽 */
+            close(fd[1]);      // 부모는 쓰는 pipe를 닫음
+            prev_read = fd[0]; /* 다음 명령이 읽을 쪽 (다음 명령에 넘기려고 보관)*/
         } else {
             prev_read = -1;
         }
@@ -442,3 +457,13 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf,
 
     return failed ? 1 : code; /* 규칙 3: 셸 내부 실패는 1 */
 }
+
+/*
+ls | wc -l :
+            0      1      2      3       4
+부모(셸)   [터미널][터미널][터미널][ 빈칸 ][ 빈칸 ]   ← 파이프와 완전히 끊김
+자식0(ls)  [터미널][파이프W][터미널][ 빈칸 ][ 빈칸 ]
+자식1(wc)  [파이프R][터미널][터미널][ 빈칸 ][ 빈칸 ]
+
+        ls ──1번──▶ [ 커널 파이프 ] ──0번──▶ wc
+*/

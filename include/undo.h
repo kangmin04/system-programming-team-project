@@ -1,5 +1,5 @@
 /*
- * undo.h — F5 되돌리기 (D 담당)
+ * undo.h — F5 되돌리기
  *
  * flow : parse_line → run_builtin → undo_plan → undo_backup → execute
  *   ① undo_plan   : Pipeline을 보고 "무엇이 바뀔지" 목록만 만듦. (파일은 안 건드림)

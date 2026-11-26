@@ -1,5 +1,5 @@
 /*
- * ui.c — 안내 문구 출력                                             담당: 김강민 (A)
+ * ui.c — 안내 문구 출력
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -11,7 +11,7 @@
 
 void ui_msg(enum ui_tone tone, const char *fmt, ...)
 {
-    int color = isatty(STDERR_FILENO);
+    int color = isatty(STDERR_FILENO); // valid한 터미널인지 체크
     va_list ap;
 
     if (color)
