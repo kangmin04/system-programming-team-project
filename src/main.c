@@ -1,5 +1,5 @@
 /*
- * main.c — safesh 메인 루프 (통합)                                 담당: 김강민 (A)
+ * main.c — safesh 메인 루프 (통합)
  *
  * 명령 한 줄이 지나가는 길 (docs/safesh-spec.md "메인 루프")
  *
@@ -30,36 +30,65 @@
 #include "undo.h"
 
 #define ERRBUF_SIZE 4096 /* F6: stderr 마지막 4KB만 보관 */
+#define CMD_DICT_MAX 256 /* 명령어 사전에서 읽는 최대 개수 */
 
-/* 철자 제안(err_suggest)에 쓰는 명령 목록.
- * PATH 전체를 쓰면 "sl"에 "sh"가 먼저 걸리는 식으로 엉뚱한 제안이 나와서, 초보자가 자주 쓰는 것만 둔다.
- * data/commands.tsv가 생기면 거기서 읽도록 바꾼다. */
-static const char *const COMMON_CMDS[] = {
-    "ls",      "cd",    "pwd",  "cat",  "rm",       "mv",       "cp",      "mkdir",
-    "rmdir",   "touch", "echo", "grep", "find",     "wc",       "head",    "tail",
-    "less",    "more",  "sort", "uniq", "chmod",    "chown",    "ln",      "diff",
-    "man",     "vim",   "nano", "top",  "ps",       "kill",     "clear",   "which",
-    "whoami",  "date",  "df",   "du",   "tar",      "gcc",      "make",    "git",
-    "python3", "sleep", "exit", "undo", "timeline", "되돌리기", "타임라인"};
+/* 철자 제안(err_suggest)에 쓰는 명령 목록. data/commands.tsv에서 읽는다.
+ * PATH 전체를 쓰면 "sl"에 "sh"가 먼저 걸리는 식으로 엉뚱한 제안이 나와서, 초보자가 자주 쓰는 것만 둔다. */
+static const char *cmd_names[CMD_DICT_MAX];
+static int n_cmds;
 
 /* ---------------------------------------------------------------------------
  * 시작 준비
  * ------------------------------------------------------------------------- */
 
-/* 에러 사전 위치를 찾는다. 셸을 어느 폴더에서 실행해도 찾을 수 있어야 한다.
- *   1. $SAFESH_DATA/errors.tsv
- *   2. 실행 파일 옆의 data/errors.tsv (/proc/self/exe로 실행 파일 위치를 안다)
- *   3. 현재 폴더의 data/errors.tsv */
-static void load_error_dict(void)
+static void free_commands(void)
 {
-    char path[PATH_MAX + 32], exe[PATH_MAX];
+    for (int i = 0; i < n_cmds; i++)
+        free((char *)cmd_names[i]);
+    n_cmds = 0;
+}
+
+/* 명령어 사전(한 줄에 "명령 이름\t설명")에서 이름만 읽는다.
+ * '#'로 시작하는 줄과 빈 줄은 건너뛴다. 반환: 읽은 개수, 파일을 못 열면 -1 */
+static int load_commands(const char *path)
+{
+    FILE *fp = fopen(path, "r");
+    char *line = NULL;
+    size_t cap = 0;
+
+    if (!fp)
+        return -1;
+    free_commands();
+    while (n_cmds < CMD_DICT_MAX && getline(&line, &cap, fp) != -1) {
+        line[strcspn(line, "\t\r\n")] = '\0';
+        if (line[0] == '\0' || line[0] == '#')
+            continue;
+        char *name = strdup(line);
+        if (!name)
+            break;
+        cmd_names[n_cmds++] = name;
+    }
+    free(line);
+    fclose(fp);
+    return n_cmds;
+}
+
+/* 사전 파일 name을 찾아 load로 읽는다. 셸을 어느 폴더에서 실행해도 찾을 수 있어야 한다.
+ *   1. $SAFESH_DATA/<name>
+ *   2. 실행 파일 옆의 data/<name> (/proc/self/exe로 실행 파일 위치를 안다)
+ *   3. 현재 폴더의 data/<name>
+ * 반환: load의 반환값(읽은 항목 수), 셋 다 못 열면 -1 */
+static int load_data(const char *name, int (*load)(const char *path))
+{
+    char path[PATH_MAX + 64], exe[PATH_MAX];
     const char *env = getenv("SAFESH_DATA");
     ssize_t n;
+    int r;
 
     if (env) {
-        snprintf(path, sizeof path, "%s/errors.tsv", env);
-        if (err_load(path) >= 0)
-            return;
+        snprintf(path, sizeof path, "%s/%s", env, name);
+        if ((r = load(path)) >= 0)
+            return r;
     }
     n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) {
@@ -67,14 +96,22 @@ static void load_error_dict(void)
         char *slash = strrchr(exe, '/');
         if (slash) {
             *slash = '\0';
-            snprintf(path, sizeof path, "%s/data/errors.tsv", exe);
-            if (err_load(path) >= 0)
-                return;
+            snprintf(path, sizeof path, "%s/data/%s", exe, name);
+            if ((r = load(path)) >= 0)
+                return r;
         }
     }
-    if (err_load("data/errors.tsv") >= 0)
-        return;
-    fprintf(stderr, "safesh: 에러 사전(data/errors.tsv)을 못 찾아서 에러 설명 없이 시작해요\n");
+    snprintf(path, sizeof path, "data/%s", name);
+    return load(path);
+}
+
+static void load_dicts(void)
+{
+    if (load_data("errors.tsv", err_load) < 0)
+        fprintf(stderr, "safesh: 에러 사전(data/errors.tsv)을 못 찾아서 에러 설명 없이 시작해요\n");
+    if (load_data("commands.tsv", load_commands) < 0)
+        fprintf(stderr,
+                "safesh: 명령어 사전(data/commands.tsv)을 못 찾아서 철자 제안 없이 시작해요\n");
 }
 
 /* ---------------------------------------------------------------------------
@@ -164,8 +201,7 @@ static void explain_failure(const Pipeline *pl, int status, const char *errbuf)
             snprintf(needle, sizeof needle, "safesh: %s: 명령을 찾을 수 없어요", name);
             if (!strstr(errbuf, needle))
                 continue;
-            if (err_suggest(name, COMMON_CMDS, (int)(sizeof COMMON_CMDS / sizeof *COMMON_CMDS), out,
-                            sizeof out))
+            if (err_suggest(name, cmd_names, n_cmds, out, sizeof out))
                 ui_msg(UI_TIP, "💡 혹시 '%s' 명령을 치려고 했나요?", out);
             return;
         }
@@ -247,7 +283,7 @@ int main(void)
 
     setlocale(LC_ALL, ""); /* 한글 폭 계산(wcwidth), 에러 메시지 */
     shell_init_signals();
-    load_error_dict();
+    load_dicts();
 
     for (;;) {
         if (interactive) {
@@ -275,5 +311,6 @@ int main(void)
     if (interactive)
         fprintf(stderr, "👋 안녕히 가세요\n");
     err_free();
+    free_commands();
     return status;
 }

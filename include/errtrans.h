@@ -48,7 +48,7 @@ int err_should_capture(const char *argv0);
 
 /*
  * ⑤ 없는 명령(typo)과 편집 거리가 2 이하인 후보 중 가장 가까운 것을 out에 쓴다.
- * - cands: 명령 이름 배열, n: 개수 (나중에 data/commands.tsv에서 읽은 목록을 넘긴다)
+ * - cands: 명령 이름 배열, n: 개수 (main.c가 data/commands.tsv에서 읽은 목록을 넘긴다)
  * - 반환: 1(제안 있음), 0(없음)
  */
 int err_suggest(const char *typo, const char *const *cands, int n, char *out, size_t cap);
