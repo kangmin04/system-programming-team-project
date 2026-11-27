@@ -44,6 +44,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -251,66 +252,124 @@ static void keep_tail(char *buf, size_t cap, size_t *len, const char *chunk, siz
     buf[*len] = '\0';
 }
 
-/* 자식들의 stderr를 EOF까지 읽어서 화면에 그대로 내보내고 끝부분은 errbuf에 보관.
- * 자식이 전부 끝나서 쓰는 쪽이 모두 닫혀야 EOF가 온다.
- * waitpid보다 먼저 해야 한다. 순서가 반대면 파이프가 꽉 차서 서로 멈출 수 있다. */
-static void pump_stderr(int fd, char *errbuf, size_t errcap)
+/* 자식들의 stderr가 들어오는 파이프를 한 번 읽는다.
+ * 읽은 내용은 화면에 그대로 내보내고, 끝부분은 errbuf에 보관한다(len은 지금까지 보관한 길이).
+ * 돌려주는 값: 1 = 읽었음, 0 = EOF(쓰는 쪽이 다 닫힘)나 오류라서 이제 그만 읽음 */
+static int pump_once(int fd, char *errbuf, size_t errcap, size_t *len)
 {
     char chunk[1024];
-    size_t len = 0;
+    ssize_t n;
 
-    for (;;) {
-        ssize_t n = read(fd, chunk, sizeof chunk);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
-        if (n == 0)
-            break;
-        write_all(STDERR_FILENO, chunk, (size_t)n);
-        keep_tail(errbuf, errcap, &len, chunk, (size_t)n);
-    }
+    do {
+        n = read(fd, chunk, sizeof chunk);
+    } while (n < 0 && errno == EINTR);
+    if (n <= 0)
+        return 0;
+    write_all(STDERR_FILENO, chunk, (size_t)n);
+    keep_tail(errbuf, errcap, len, chunk, (size_t)n);
+    return 1;
 }
 
 /* ---------------------------------------------------------------------------
  * 부모 쪽: 기다리기
  * ------------------------------------------------------------------------- */
 
-/* pids[idx]를 기다리고 bash식 종료 코드로 바꾼다. 실패하면 1(셸 내부 실패).
- *
- * F2 Ctrl+Z: 셸은 SIGTSTP를 무시하지만 자식은 기본 동작이라 Ctrl+Z에 멈춘다.
- * WUNTRACED를 주면 멈춤도 알려 준다(WIFSTOPPED). 우리 셸은 fg/bg가 없으니
- * SIGCONT를 보내 계속 실행시키고 다시 기다린다.
- * 파이프라인 전체를 깨워야 한다. 하나만 깨우면 파이프 건너편이 멈춰 있어서 안 끝날 수 있다. */
-static int wait_child(const pid_t *pids, int idx, int n, pid_t pgid, int *stopped)
+/* waitpid가 준 상태를 bash식 종료 코드로 바꾼다 */
+static int status_to_code(int st)
 {
-    int st;
-
-    for (;;) {
-        if (waitpid(pids[idx], &st, WUNTRACED) < 0) {
-            // SA_RESTART가 없는 핸들러의 시그널로 끊기면 -1, errno = EINTR → 다시 기다림
-            if (errno == EINTR)
-                continue;
-            perror("safesh: waitpid");
-            return 1;
-        }
-        if (WIFSTOPPED(st)) { // 자식이 Ctrl + Z로 멈춤 상태가 된 경우
-            if (pgid > 0)
-                kill(-pgid, SIGCONT); /* 그룹 전체에 (pid 앞의 - 는 "그룹") */
-            else
-                for (int j = idx; j < n; j++)
-                    kill(pids[j], SIGCONT);
-            *stopped = 1;
-            continue;
-        }
-        break;
-    }
     if (WIFEXITED(st))
         return WEXITSTATUS(st);
     if (WIFSIGNALED(st)) // 시그널을 받고 죽은 경우
         return 128 + WTERMSIG(st);
     return 1;
+}
+
+/* F2 Ctrl+Z: 셸은 SIGTSTP를 무시하지만 자식은 기본 동작이라 Ctrl+Z에 멈춘다.
+ * 우리 셸은 fg/bg가 없으니 SIGCONT를 보내 계속 실행시킨다.
+ * 파이프라인 전체를 깨워야 한다. 하나만 깨우면 파이프 건너편이 멈춰 있어서 안 끝날 수 있다. */
+static void continue_all(const pid_t *pids, const int *done, int n, pid_t pgid)
+{
+    if (pgid > 0) {
+        kill(-pgid, SIGCONT); /* 그룹 전체에 (pid 앞의 - 는 "그룹") */
+        return;
+    }
+    for (int j = 0; j < n; j++)
+        if (!done[j])
+            kill(pids[j], SIGCONT);
+}
+
+/* 자식 n개를 모두 기다리고 마지막 명령의 종료 코드를 돌려준다.
+ * errfd가 0 이상이면 그 파이프(자식들의 stderr)도 함께 읽어서 errbuf에 보관한다.
+ *
+ * read()로 EOF가 올 때까지 기다린 뒤에 waitpid하면 안 된다 (#14).
+ * EOF는 쓰는 쪽을 가진 프로세스가 "모두" 닫아야 오는데,
+ *   - Ctrl+Z로 멈춘 자식은 쓰는 쪽을 쥔 채 멈춰 있다
+ *     -> EOF가 안 와서 SIGCONT를 보내는 코드까지 못 가고 셸이 멈춘다.
+ *   - 백그라운드 손자(xdg-open 등)가 stderr를 물려받으면 손자가 끝날 때까지 안 온다.
+ * 그래서 poll로 파이프를 짧게(50ms) 기다리고, 그 사이사이 waitpid(WNOHANG)로
+ * 자식의 멈춤·종료를 확인한다. 파이프를 계속 비우니 "파이프가 꽉 차서 자식이
+ * write에서 멈추는" 일도 없다.
+ *
+ *   WNOHANG   : 자식이 아직 실행 중이면 기다리지 말고 바로 0을 돌려준다
+ *   WUNTRACED : 자식이 멈춰도(Ctrl+Z) 알려 준다 (WIFSTOPPED) */
+static int wait_all(const pid_t *pids, int n, pid_t pgid, int errfd, char *errbuf, size_t errcap,
+                    int *stopped)
+{
+    int done[MAX_CMDS] = {0};
+    int codes[MAX_CMDS];
+    int left = n;
+    size_t len = 0;
+
+    while (left > 0) {
+        /* 볼 파이프가 없으면(가로채기 안 함, 또는 이미 EOF) waitpid에서 그냥 기다려도 된다 */
+        int flags = (errfd < 0) ? WUNTRACED : (WNOHANG | WUNTRACED);
+
+        if (errfd >= 0) {
+            struct pollfd p = {.fd = errfd, .events = POLLIN};
+
+            /* 0 = 시간 초과, -1 = 시그널로 끊김(EINTR). 둘 다 아래에서 자식 상태만 확인한다.
+             * 쓰는 쪽이 다 닫히면 POLLHUP으로 깨어나고 read가 0(EOF)을 돌려준다. */
+            if (poll(&p, 1, 50) > 0 && !pump_once(errfd, errbuf, errcap, &len))
+                errfd = -1;
+        }
+
+        for (int i = 0; i < n; i++) {
+            int st;
+            pid_t r;
+
+            if (done[i])
+                continue;
+            r = waitpid(pids[i], &st, flags);
+            if (r == 0) /* WNOHANG: 아직 실행 중 */
+                continue;
+            if (r < 0) {
+                // 기다리는 도중에 셸에 시그널이 오면 waitpid가 -1 리턴하고 errno = EINTR이 됨
+                if (errno == EINTR)
+                    break; /* 바깥 루프에서 다시 */
+                perror("safesh: waitpid");
+                codes[i] = 1;
+            } else if (WIFSTOPPED(st)) { // 자식이 Ctrl + Z로 멈춤 상태가 된 경우
+                continue_all(pids, done, n, pgid);
+                *stopped = 1;
+                continue;
+            } else {
+                codes[i] = status_to_code(st);
+            }
+            done[i] = 1;
+            left--;
+        }
+    }
+
+    /* 자식은 다 끝났다. 파이프에 이미 쌓인 내용만 마저 읽는다.
+     * 손자가 쓰는 쪽을 아직 쥐고 있을 수 있으니 EOF는 기다리지 않는다(poll 시간 0).
+     * 파이프 버퍼(리눅스 기본 64KB)만큼만 읽어서, 손자가 계속 써도 여기서 안 갇히게 한다. */
+    for (int k = 0; errfd >= 0 && k < 64; k++) {
+        struct pollfd p = {.fd = errfd, .events = POLLIN};
+
+        if (poll(&p, 1, 0) <= 0 || !pump_once(errfd, errbuf, errcap, &len))
+            break;
+    }
+    return codes[n - 1];
 }
 
 /* 명령이 시그널로 죽었을 때 bash처럼 한 줄 알려 준다.
@@ -430,17 +489,14 @@ int exec_pipeline(const Pipeline *pl, const struct launch_opts *o, char *errbuf,
     /* 부모가 쓰는 쪽을 닫아야 자식들이 끝났을 때 EOF가 온다 */
     if (errpipe[1] >= 0)
         close(errpipe[1]);
-    if (capture)
-        pump_stderr(errpipe[0], errbuf, errcap);
+
+    /* 전부 기다려서 좀비를 남기지 않는다. 종료 코드는 마지막 명령 기준 (bash와 같음)
+     * 가로채기 중이면 stderr 파이프 읽기도 wait_all 안에서 같이 한다. */
+    if (spawned > 0)
+        code = wait_all(pids, spawned, jc ? pgid : 0, capture ? errpipe[0] : -1, errbuf, errcap,
+                        &stopped);
     if (errpipe[0] >= 0)
         close(errpipe[0]);
-
-    /* 전부 기다려서 좀비를 남기지 않는다. 종료 코드는 마지막 명령 기준 (bash와 같음) */
-    for (int i = 0; i < spawned; i++) {
-        int c = wait_child(pids, i, spawned, jc ? pgid : 0, &stopped);
-        if (i == spawned - 1)
-            code = c;
-    }
 
     /* F2: 터미널을 셸이 되찾는다 */
     if (jc && spawned > 0)
