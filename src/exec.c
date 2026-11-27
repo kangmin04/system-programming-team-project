@@ -71,9 +71,11 @@ static void on_sigint(int sig)
 
 /* main()이 시작할 때 한 번 부른다.
  *   SIGINT  (Ctrl+C) : 빈 핸들러로 받는다.
- *                      SA_RESTART를 안 줘서, 프롬프트에서 입력을 기다리던 read()가
- *                      -1, errno = EINTR로 깨어난다 -> 입력기가 새 프롬프트를 띄울 수 있다.
- *                      (입력기가 raw 모드에서 ISIG를 끄면 Ctrl+C는 시그널이 아니라 0x03 바이트로 온다)
+ *                      SA_RESTART를 줘서, 핸들러 때문에 끊긴 read/write/waitpid는
+ *                      커널이 자동으로 다시 시작한다.
+ *                      그래도 EINTR 검사는 남겨 둔다. SA_RESTART는 이 SIGINT 핸들러에만 걸리고,
+ *                      나중에 다른 핸들러가 생기거나 재시작되지 않는 시스템 콜을 쓰면 다시 EINTR이 온다.
+ *                      (프롬프트에서는 입력기가 raw 모드에서 ISIG를 꺼서 Ctrl+C가 0x03 바이트로 온다)
  *   SIGQUIT (Ctrl+\) : 무시. sigdemo2.c처럼 셸이 "Quit (core dumped)"로 죽는 걸 막는다
  *   SIGTSTP (Ctrl+Z) : 무시. 우리 셸은 fg/bg가 없어서 셸이 멈추면 되살릴 방법이 없다
  *   SIGTTOU          : 무시. 명령이 끝나고 tcsetpgrp로 터미널을 되찾을 때
@@ -87,7 +89,7 @@ void shell_init_signals(void)
     memset(&sa, 0, sizeof sa); // sigaction 구조체 전체를 0으로 (쓰레기 값 방지)
     sa.sa_handler = on_sigint;
     sigemptyset(&sa.sa_mask); // 핸들러 실행 중 추가로 막을 시그널 없음
-    sa.sa_flags = 0;          /* SA_RESTART 없음: 있었다면 끊겨도 자동 재시작 */
+    sa.sa_flags = SA_RESTART; /* 핸들러 때문에 끊긴 시스템 콜을 자동으로 다시 시작 */
     // SIG_DFL, SIG_IGN은 exec 후에도 설정 그대론데, 핸들러 방식만 exec 후에 SIG_DFL로 바뀐다.
     // (자식이 Ctrl+C 받은 건 무시되면 안 되기에)
     sigaction(SIGINT, &sa, NULL);
