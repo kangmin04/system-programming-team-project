@@ -12,6 +12,7 @@ int main(void)
             found = 1;
     assert(found);
     assert(!strcmp(line_hint("cd"), "폴더 이동"));
+    assert(!strcmp(line_hint("sleep"), "정해진 시간 동안 기다리기"));
     puts("completion tests PASS");
     return 0;
 }
