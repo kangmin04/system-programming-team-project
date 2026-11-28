@@ -84,8 +84,19 @@ static int term_columns(void)
         return ws.ws_col;
     return 80;
 }
+
+/*
+    draw: 
+    \r             줄 맨 앞으로
+    \033[J         거기서부터 아래를 전부 지우기 (옛 내용, 옛 힌트 줄)
+    safesh> rm     프롬프트와 버퍼 찍기
+    \n\033[2m힌트: 파일 삭제 (되돌리기 확인)\033[0m   다음 줄에 흐린 글씨로 힌트
+    \r\033[1A      줄 맨 앞으로 가서 한 줄 위로
+    \033[10C       오른쪽으로 10칸 ("safesh> " 8칸 + "rm" 2칸)
+*/
 static void draw(const char *prompt, const char *buf, size_t len, size_t cur, const char *hint)
 {
+    // \033[J : 커서부터 화면 끝까지 지우기
     printf("\r\033[J%s%.*s", prompt, (int)len, buf);
     if (hint && *hint) {
         /* 힌트가 터미널 폭을 넘으면 두 줄로 꺾여서 아래 \033[1A(한 줄 위로)로는 입력 줄에 못 돌아온다.
@@ -115,10 +126,10 @@ static const char *current_hint(const char *buf, size_t len)
 }
 static int insert(char *buf, size_t *len, size_t *cur, size_t cap, const char *s, size_t count)
 {
-    if (*len + count >= cap)
+    if (*len + count >= cap) // 자리 꽉 찼는지 확인
         return 0;
-    memmove(buf + *cur + count, buf + *cur, *len - *cur + 1);
-    memcpy(buf + *cur, s, count);
+    memmove(buf + *cur + count, buf + *cur, *len - *cur + 1); // 한칸밀기
+    memcpy(buf + *cur, s, count);                             // 빈자리에 새 글자 쓰기
     *len += count;
     *cur += count;
     return 1;
@@ -192,17 +203,17 @@ int read_line(const char *prompt, char *out, size_t cap)
         return -1;
     setlocale(LC_CTYPE, "");
     struct termios old, t;
-    if (tcgetattr(STDIN_FILENO, &old) < 0)
+    if (tcgetattr(STDIN_FILENO, &old) < 0) // 현재 설정 저장
         return -1;
     t = old;
-    t.c_lflag &= ~(ICANON | ECHO | ISIG);
-    t.c_iflag &= ~(IXON | ICRNL);
+    t.c_lflag &= ~(ICANON | ECHO | ISIG); // ISIG꺼서 시그널이 아닌 바이트로 오게함
+    t.c_iflag &= ~(IXON | ICRNL);         // ICRNL: enter가 \r 그대로 옴
     t.c_cc[VMIN] = 1;
     t.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSADRAIN, &t) < 0)
         return -1;
-    size_t len = 0, cur = 0;
-    out[0] = 0;
+    size_t len = 0, cur = 0; // cur : 다음 글자가 들어갈 자리 번호
+    out[0] = 0;              // 지금까지 친 글자를 담아두는 배열
     int histidx = hcount, result = -1;
     char scratch[MAX_LINE] = "";
     draw(prompt, out, len, cur, NULL);
@@ -218,15 +229,15 @@ int read_line(const char *prompt, char *out, size_t cap)
             break;
         if (c == '\r' || c == '\n') {
             result = (int)len;
-            break;
+            break; //루프 끝
         }
-        if (c == 3) {
+        if (c == 3) { // ctrl + C
             len = cur = 0;
             out[0] = 0;
             result = -2;
             break;
         }
-        if (c == 4) {
+        if (c == 4) { // ctrl + D
             if (!len) {
                 result = -1;
                 break;
@@ -242,7 +253,7 @@ int read_line(const char *prompt, char *out, size_t cap)
             }
         } else if (c == 27) {
             int key = read_escape();
-            if (key == K_LEFT)
+            if (key == K_LEFT) // 좌즉 키 누르면 cur--
                 cur = previous(out, cur);
             else if (key == K_RIGHT)
                 cur = following(out, cur, len);
@@ -267,7 +278,7 @@ int read_line(const char *prompt, char *out, size_t cap)
                 result = LINE_TIMELINE;
                 break;
             }
-        } else if (c == '\t') {
+        } else if (c == '\t') { // 탭: 자동완성
             size_t st = cur;
             while (st && out[st - 1] != ' ' && out[st - 1] != '\t' && out[st - 1] != '|' &&
                    out[st - 1] != '<' && out[st - 1] != '>')
@@ -320,6 +331,7 @@ int read_line(const char *prompt, char *out, size_t cap)
     tcsetattr(STDIN_FILENO, TCSADRAIN, &old);
     printf("\n");
     fflush(stdout);
+    // 명령들 기록 저장
     if (result >= 0 && len && (hcount == 0 || strcmp(history[hcount - 1], out) != 0)) {
         if (hcount == 50) {
             memmove(history, history + 1, 49 * sizeof history[0]);
