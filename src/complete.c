@@ -255,7 +255,32 @@ static void add_letters(struct opt_found *f, const char *cmd, const char *letter
     }
 }
 
+/* res 뒤에 " · 옵션: -l -a ..."를 붙인다. '-'로 시작하는 옵션만 모으고, 이미 친 옵션(f)과
+ * '-' 그 자체(cd -)는 뺀다. 그런 옵션이 하나도 없으면 아무것도 붙이지 않는다. */
+static void append_opt_names(char *res, size_t cap, int off, const char *cmd,
+                             const struct opt_found *f)
+{
+    int first = 1;
+    for (int i = 0; i < (int)(sizeof opt_hints / sizeof *opt_hints); i++) {
+        if (off <= 0 || (size_t)off >= cap)
+            return;
+        if (strcmp(opt_hints[i].cmd, cmd) != 0 || opt_hints[i].opt[0] != '-' ||
+            opt_hints[i].opt[1] == '\0')
+            continue;
+        int typed = 0;
+        for (int j = 0; j < f->n; j++)
+            if (f->idx[j] == i)
+                typed = 1;
+        if (typed)
+            continue;
+        off += snprintf(res + off, cap - off, "%s%s", first ? " · 옵션: " : " ", opt_hints[i].opt);
+        first = 0;
+    }
+}
+
 /* 줄 전체를 보고 힌트를 만든다. 예: "ls -la" → "파일 목록 보기 · -l 자세히 · -a 숨김 파일까지"
+ * 줄이 "ls -"처럼 '-' 하나로 끝나면 쓸 수 있는 옵션 이름을 나열한다.
+ *   "ls -" → "파일 목록 보기 · 옵션: -l -a --all -h -R -t -S -r"
  * 첫 '|' 앞까지만 본다. 첫 단어가 hints[]에 없으면 NULL. 돌려주는 문자열은 다음 호출 때 바뀐다. */
 const char *line_hint_full(const char *line)
 {
@@ -267,6 +292,11 @@ const char *line_hint_full(const char *line)
         n = sizeof buf - 1;
     memcpy(buf, line, n);
     buf[n] = '\0';
+
+    /* 지금 치고 있는 단어가 '-' 하나뿐인가. "ls - "처럼 뒤에 공백이 있으면 다 친 단어라서 아니다.
+     * '|'가 있으면 마지막 단어는 파이프 뒤 명령의 것이라 보지 않는다. strtok_r가 buf를 바꾸기 전에 본다. */
+    int listing =
+        line[n] == '\0' && n >= 2 && buf[n - 1] == '-' && (buf[n - 2] == ' ' || buf[n - 2] == '\t');
 
     const char *cmd = strtok_r(buf, " \t", &save);
     const char *base = cmd ? line_hint(cmd) : NULL;
@@ -297,6 +327,8 @@ const char *line_hint_full(const char *line)
     for (int i = 0; i < f.n && off > 0 && (size_t)off < sizeof res; i++)
         off += snprintf(res + off, sizeof res - off, " · %s %s", opt_hints[f.idx[i]].opt,
                         opt_hints[f.idx[i]].desc);
+    if (listing)
+        append_opt_names(res, sizeof res, off, cmd, &f);
     return res;
 }
 

@@ -35,6 +35,16 @@ int main(void)
     assert(!strcmp(line_hint_full("chmod +x run.sh"), "권한 바꾸기 · +x 실행 권한 주기"));
     assert(!strcmp(line_hint_full("cd -"), "폴더 이동 · - 방금 있던 폴더로"));
     assert(!strcmp(line_hint_full("ls -l | sort -r"), "파일 목록 보기 · -l 자세히")); /* | 앞만 */
+
+    /* '-'까지만 치면 쓸 수 있는 옵션 이름 나열 */
+    assert(!strcmp(line_hint_full("ls -"), "파일 목록 보기 · 옵션: -l -a --all -h -R -t -S -r"));
+    assert(!strcmp(line_hint_full("ls - "), "파일 목록 보기")); /* 다 친 단어 */
+    assert(!strcmp(line_hint_full("ls -l -"),
+                   "파일 목록 보기 · -l 자세히 · 옵션: -a --all -h -R -t -S -r")); /* 친 건 뺌 */
+    assert(!strcmp(line_hint_full("git -"), "버전 관리 · 옵션: -m -b --oneline -f --force --hard"));
+    assert(!strcmp(line_hint_full("cd -"), "폴더 이동 · - 방금 있던 폴더로")); /* '-' 자체가 옵션 */
+    assert(!strcmp(line_hint_full("pwd -"), "현재 경로 보기"));       /* 옵션 표에 없음 */
+    assert(!strcmp(line_hint_full("ls | sort -"), "파일 목록 보기")); /* 파이프 뒤는 안 봄 */
     assert(line_hint_full("") == NULL);
     assert(line_hint_full("없는명령 -l") == NULL);
     puts("completion tests PASS");
