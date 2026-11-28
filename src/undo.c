@@ -556,9 +556,10 @@ static void *backup_worker(void *arg)
     Job *j = arg;
 
     for (int i = 0; i < j->plan->n; i++) { // 메모를 하나씩 가져와서 backup_one으로 처리함
+        // 느린작업은 lock 밖에
         int r = backup_one(&j->plan->items[i], j->dir, i);
-        int e =
-            errno; //errno를 지역변수에 저장. 뒤에서 부르는 lock 등의 함수에서 errno가 바뀔수있음.
+        //errno를 지역변수에 저장. 뒤에서 부르는 lock 등의 함수에서 errno가 바뀔수있음.
+        int e = errno;
 
         pthread_mutex_lock(&j->mu); // lock
         j->done = i + 1;            //진행률 갱신
@@ -617,9 +618,11 @@ int undo_backup(const UndoPlan *plan, const char *line)
 
     /* 메인: 신호 올 때마다 "백업 중 3/12" 갱신. \r → 같은 줄 덮어쓰기 */
     pthread_mutex_lock(&j.mu);
+    // 워커는 파일 끝날 때마다 signal보냄. 깰때마다 진행률 찍고 finished 확인 후 아직이면 다시 잠
     while (!j.finished) {
         pthread_cond_wait(&j.cv, &j.mu);
         if (show)
+            // lock잡고나서 j.done같은 공유변수에 접근함
             fprintf(stderr, "\r백업 중 %d/%d", j.done, plan->n);
     }
     pthread_mutex_unlock(&j.mu);

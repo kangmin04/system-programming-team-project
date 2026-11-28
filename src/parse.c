@@ -256,7 +256,7 @@ int parse_line(const char *line, Pipeline *pl)
         set_err("한 줄이 너무 길어요.");
         goto fail;
     }
-
+    // next_token(&s,&w) : s위치부터 토큰하나를잘라 w에 담고 s를 그 뒤로 옮김
     while ((t = next_token(&s, &w)) != T_END) {
         if (t == T_ERR)
             goto fail;
