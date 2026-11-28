@@ -325,10 +325,10 @@ int timeline_pick(const struct timeline_entry *e, int n)
 
     setlocale(LC_ALL, ""); /* 한글 폭 계산(wcwidth)과 ncursesw 출력에 필요 */
     initscr();
-    cbreak();
-    noecho();
+    cbreak();             // enter기다리지 않고 한글자씩 바로 받음
+    noecho();             // 누른 키 화면에 찍지 않음
     keypad(stdscr, TRUE); /* 방향키를 KEY_UP 같은 값으로 받는다 */
-    curs_set(0);
+    curs_set(0);          // 커서 숨기기
 
     for (;;) {
         int list_h = LINES - 2 - 6;
