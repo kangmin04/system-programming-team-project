@@ -5,6 +5,7 @@
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -50,6 +51,39 @@ static int columns(const char *s, size_t bytes)
     }
     return width;
 }
+/* s 앞에서부터 화면 max칸 안에 들어가는 바이트 수. 한글 같은 여러 바이트 글자 중간에서 자르지 않는다 */
+static size_t fit_bytes(const char *s, int max)
+{
+    size_t n = strlen(s), p = 0;
+    mbstate_t st = {0};
+    int width = 0;
+    while (p < n) {
+        wchar_t wc;
+        size_t k = mbrtowc(&wc, s + p, n - p, &st);
+        int w;
+        if (k == (size_t)-1 || k == (size_t)-2 || k == 0) {
+            k = 1;
+            w = 1;
+            memset(&st, 0, sizeof st);
+        } else {
+            w = wcwidth(wc);
+            if (w < 0)
+                w = 0;
+        }
+        if (width + w > max)
+            break;
+        width += w;
+        p += k;
+    }
+    return p;
+}
+static int term_columns(void)
+{
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        return ws.ws_col;
+    return 80;
+}
 
 /*
     draw: 
@@ -64,8 +98,15 @@ static void draw(const char *prompt, const char *buf, size_t len, size_t cur, co
 {
     // \033[J : 커서부터 화면 끝까지 지우기
     printf("\r\033[J%s%.*s", prompt, (int)len, buf);
-    if (hint && *hint)
-        printf("\n\033[2m힌트: %s\033[0m", hint);
+    if (hint && *hint) {
+        /* 힌트가 터미널 폭을 넘으면 두 줄로 꺾여서 아래 \033[1A(한 줄 위로)로는 입력 줄에 못 돌아온다.
+         * 그래서 한 줄에 들어가게 자른다. 2칸은 여유분: ⚠️, … 를 1칸으로 세는 wcwidth와
+         * 2칸으로 그리는 터미널의 차이를 메운다. */
+        const char *label = "힌트: ";
+        int room = term_columns() - columns(label, strlen(label)) - 2;
+        size_t keep = fit_bytes(hint, room > 0 ? room : 0);
+        printf("\n\033[2m%s%.*s%s\033[0m", label, (int)keep, hint, hint[keep] ? "…" : "");
+    }
     printf("\r");
     if (hint && *hint)
         printf("\033[1A"); /* 힌트 줄을 그렸을 때만 한 줄 위로 */
@@ -76,16 +117,12 @@ static void draw(const char *prompt, const char *buf, size_t len, size_t cur, co
 }
 static const char *current_hint(const char *buf, size_t len)
 {
-    static char cmd[256];
-    size_t i = 0;
-    while (i < len && (buf[i] == ' ' || buf[i] == '\t'))
-        i++;
-    size_t start = i;
-    while (i < len && buf[i] != ' ' && buf[i] != '\t' && i - start < sizeof cmd - 1)
-        i++;
-    memcpy(cmd, buf + start, i - start); // 첫단어 자르기
-    cmd[i - start] = 0;
-    return line_hint(cmd);
+    static char line[MAX_LINE];
+    if (len >= sizeof line)
+        len = sizeof line - 1;
+    memcpy(line, buf, len);
+    line[len] = 0;
+    return line_hint_full(line);
 }
 static int insert(char *buf, size_t *len, size_t *cur, size_t cap, const char *s, size_t count)
 {

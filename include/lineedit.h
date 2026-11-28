@@ -14,4 +14,7 @@ int read_line(const char *prompt, char *out, size_t cap);
 /* Returns candidate count; copies up to max candidates into out. */
 int complete_candidates(const char *prefix, int command_position, char out[][256], int max);
 const char *line_hint(const char *command);
+/* 줄 전체를 보고 명령 설명 + 옵션·서브커맨드 해설을 만든다. 예: "ls -la" →
+ * "파일 목록 보기 · -l 자세히 · -a 숨김 파일까지". 모르는 명령이면 NULL. */
+const char *line_hint_full(const char *line);
 #endif
