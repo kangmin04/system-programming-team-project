@@ -312,10 +312,11 @@ done:
 }
 
 /*
- * src → dst에 같은 구조로 백업 (rm 용)
+ * src → dst에 같은 구조로 백업 (rm 용. 되돌릴 때 rename이 안 되면 move_tree도 씀)
  *   폴더 → mkdir 후 안으로 내려감 (재귀)
  *   파일 → link() 하드링크 = 이름표 하나 더 붙이기 → 빠르고 공간 거의 0
  *          link 실패 (다른 파티션, 권한) → 복사로 대신
+ *   심볼릭 링크 → link 실패하면 같은 곳을 가리키는 링크를 새로 만듦
  */
 static int save_tree(const char *src, const char *dst)
 {
@@ -348,6 +349,15 @@ static int save_tree(const char *src, const char *dst)
     }
     if (link(src, dst) == 0)
         return 0;
+    if (S_ISLNK(st.st_mode)) {
+        char to[BIG];
+        ssize_t n = readlink(src, to, sizeof to - 1);
+
+        if (n < 0)
+            return -1;
+        to[n] = '\0';
+        return symlink(to, dst);
+    }
     return S_ISREG(st.st_mode) ? copy_file(src, dst) : -1;
 }
 
@@ -375,6 +385,30 @@ static int rm_tree(const char *p)
         return rmdir(p);
     }
     return unlink(p);
+}
+
+/*
+ * src를 dst로 옮김 (되돌리기용). 기본은 rename
+ *   다른 파일시스템이라 rename 실패 (EXDEV) → 복사한 뒤 원본 삭제 (mv 명령과 같은 방법)
+ *     예) /mnt/hgfs, USB, /dev/shm 의 파일 ↔ ~/.safesh 의 백업
+ *   복사가 중간에 실패 → 반쯤 만든 dst를 지우고 -1
+ *     dst를 남기면 다음 되돌리기가 "이미 있음"으로 보고 건너뛰어 버린다. src(백업)는 그대로 둠
+ *   부르는 쪽은 dst가 없을 때만 부른다
+ */
+static int move_tree(const char *src, const char *dst)
+{
+    int e;
+
+    if (rename(src, dst) == 0)
+        return 0;
+    if (errno != EXDEV)
+        return -1;
+    if (save_tree(src, dst) == 0)
+        return rm_tree(src);
+    e = errno; /* rm_tree가 errno를 바꾸므로 원래 실패 원인을 지켜 둠 */
+    rm_tree(dst);
+    errno = e;
+    return -1;
 }
 
 /* 없으면 만들고, 이미 있으면 그냥 성공 */
@@ -664,11 +698,13 @@ int undo_backup(const UndoPlan *plan, const char *line)
  * 메모 한 줄을 반대로
  *   DEL  → 백업을 원래 자리로 rename
  *          이미 같은 이름 있음 (rm -i에서 n, 새로 만든 파일) → 덮지 않고 건너뜀
- *   MOVE → b를 a로 rename → 백업해 둔 원래 b 살리기
- *          a가 그대로 있음 → mv가 안 일어남 → 건너뜀
+ *   MOVE → b를 a로 옮김 → 백업해 둔 원래 b 살리기
+ *          a가 그대로 있음 → mv가 안 일어남 → 옮기기는 건너뜀
+ *          원래 b는 b 자리가 비었을 때만 살림 (mv가 안 일어났으면 b가 그대로 있음)
+ *          두 단계를 따로 확인 → 둘째 단계만 실패해도 다시 되돌리기로 마저 할 수 있음
  *   MOD  → 백업 내용을 원래 파일에 복사
  *   NEW  → 그 파일 삭제 (이미 없으면 성공 취급)
- * 한계: 백업 폴더와 다른 파티션 파일 → rename 실패 (EXDEV) → -1
+ * 옮기기는 move_tree: 백업 폴더와 다른 파일시스템이면 rename 대신 복사 + 삭제
  */
 static int restore_one(const Change *c, const char *dir, int i)
 {
@@ -680,14 +716,12 @@ static int restore_one(const Change *c, const char *dir, int i)
     case CH_DEL:
         if (lstat(c->path, &st) == 0)
             return 0;
-        return rename(bk, c->path);
+        return move_tree(bk, c->path);
     case CH_MOVE:
-        if (lstat(c->path, &st) == 0)
-            return 0;
-        if (rename(c->dest, c->path) < 0)
+        if (lstat(c->path, &st) < 0 && move_tree(c->dest, c->path) < 0)
             return -1;
-        if (lstat(bk, &st) == 0)
-            return rename(bk, c->dest);
+        if (lstat(bk, &st) == 0 && lstat(c->dest, &st) < 0)
+            return move_tree(bk, c->dest);
         return 0;
     case CH_MOD:
         return copy_file(bk, c->path);
