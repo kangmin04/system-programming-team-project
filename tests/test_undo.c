@@ -188,6 +188,84 @@ static void test_roundtrip(void)
     CHECK(run("cat a > /dev/null") == 0, "바뀌는 게 없는 명령 → 백업 안 함(0)");
 }
 
+/* 다른 파일시스템(/dev/shm, tmpfs)에 있는 파일.
+ * 백업 폴더(SAFESH_HOME)와 장치가 달라서 rename이 EXDEV로 실패하는 경우 */
+static void test_cross_device(void)
+{
+    char shm[] = "/dev/shm/test_undo_XXXXXX", p[600], q[600], line[1300], to[64], cmd[700];
+    struct stat here, there;
+    ssize_t n;
+
+    printf("── ④ 다른 파일시스템 ──\n");
+    if (!mkdtemp(shm)) {
+        printf("SKIP  /dev/shm을 쓸 수 없음\n");
+        return;
+    }
+    if (stat(shm, &there) < 0 || stat(".", &here) < 0 || here.st_dev == there.st_dev) {
+        printf("SKIP  /dev/shm이 백업 폴더와 같은 파일시스템\n");
+        rmdir(shm);
+        return;
+    }
+
+    /* 같은 파일시스템 변경을 먼저 하나 쌓아 둔다. 다른 파일시스템 변경이 막히면 이것도 못 되돌린다 */
+    put("keep", "K");
+    run("rm keep");
+
+    snprintf(p, sizeof p, "%s/f", shm);
+    put(p, "F");
+    snprintf(line, sizeof line, "rm %s", p);
+    run(line);
+    CHECK(!exists(p) && undo_last() > 0 && has(p, "F"), "다른 파일시스템 rm → 복구");
+    CHECK(undo_last() > 0 && has("keep", "K"), "그 앞의 변경도 이어서 되돌릴 수 있음");
+
+    snprintf(p, sizeof p, "%s/proj", shm);
+    mkdir(p, 0755);
+    snprintf(q, sizeof q, "%s/proj/sub", shm);
+    mkdir(q, 0755);
+    snprintf(q, sizeof q, "%s/proj/sub/f", shm);
+    put(q, "S");
+    snprintf(line, sizeof line, "rm -rf %s", p);
+    run(line);
+    CHECK(!exists(p) && undo_last() > 0 && has(q, "S"),
+          "다른 파일시스템 rm -rf 폴더 → 안쪽까지 복구");
+
+    /* 덮인 b의 백업은 SAFESH_HOME 쪽, b 자리는 /dev/shm 쪽 */
+    snprintf(p, sizeof p, "%s/a", shm);
+    snprintf(q, sizeof q, "%s/b", shm);
+    put(p, "A");
+    put(q, "B");
+    snprintf(line, sizeof line, "mv %s %s", p, q);
+    run(line);
+    CHECK(has(q, "A") && undo_last() > 0 && has(p, "A") && has(q, "B"),
+          "다른 파일시스템 mv a b → a 복귀, 덮인 b 복구");
+
+    /* 현재 폴더 → /dev/shm 으로 옮긴 것 */
+    put("m", "M");
+    snprintf(q, sizeof q, "%s/m", shm);
+    snprintf(line, sizeof line, "mv m %s", q);
+    run(line);
+    CHECK(!exists("m") && undo_last() > 0 && has("m", "M") && !exists(q),
+          "파일시스템을 넘는 mv → 되돌리기");
+
+    /* 심볼릭 링크는 다른 파일시스템으로 하드링크도, 내용 복사도 안 된다 → 링크를 새로 만든다 */
+    snprintf(p, sizeof p, "%s/ln", shm);
+    if (symlink("some/target", p) == 0) {
+        snprintf(line, sizeof line, "rm %s", p);
+        run(line);
+        n = -1;
+        if (!exists(p) && undo_last() > 0)
+            n = readlink(p, to, sizeof to - 1);
+        if (n >= 0)
+            to[n] = '\0';
+        CHECK(n >= 0 && strcmp(to, "some/target") == 0, "다른 파일시스템 심볼릭 링크 rm → 복구");
+    }
+
+    CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
+    snprintf(cmd, sizeof cmd, "rm -rf %s", shm);
+    if (system(cmd) != 0)
+        fprintf(stderr, "임시 폴더 정리 실패: %s\n", shm);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/test_undo_XXXXXX", home[600], cmd[700];
@@ -201,6 +279,7 @@ int main(void)
 
     test_plan();
     test_roundtrip();
+    test_cross_device();
 
     printf("\n%d PASS, %d FAIL\n", pass, fail);
     if (chdir("/") == 0) {
