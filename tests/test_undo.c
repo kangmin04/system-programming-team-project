@@ -141,6 +141,47 @@ static void test_plan(void)
     CHECK(P.n == 0 && P.unsupported == 1, "cp a 폴더 → 지원 X");
 }
 
+/* rm -rf가 읽기 전용 폴더에서 막혀 일부만 지운 경우.
+ *   top/a, top/sub/g → 지워짐. top/ro/f → 못 지움 → top, top/ro는 남음
+ * top이 남아 있어도 지워진 것만 골라 살려야 한다 */
+static void partial_rm(const char *top, const char *msg)
+{
+    char ro[600], f[600], a[600], sub[600], g[600], line[700];
+    int saved;
+
+    snprintf(ro, sizeof ro, "%s/ro", top);
+    snprintf(f, sizeof f, "%s/ro/f", top);
+    snprintf(a, sizeof a, "%s/a", top);
+    snprintf(sub, sizeof sub, "%s/sub", top);
+    snprintf(g, sizeof g, "%s/sub/g", top);
+    mkdir(top, 0755);
+    mkdir(ro, 0755);
+    mkdir(sub, 0755);
+    put(f, "R");
+    put(a, "A");
+    put(g, "G");
+    chmod(ro, 0555);
+
+    /* rm의 "Permission denied"는 예상한 것이라 화면에 안 내보냄 */
+    fflush(stderr);
+    saved = dup(STDERR_FILENO);
+    if (freopen("/dev/null", "w", stderr)) {
+        snprintf(line, sizeof line, "rm -rf %s", top);
+        run(line);
+        fflush(stderr);
+        dup2(saved, STDERR_FILENO);
+    }
+    close(saved);
+
+    CHECK(exists(top) && !exists(a) && !exists(g) && has(f, "R"), "rm -rf가 일부만 지우고 실패함");
+    CHECK(undo_last() > 0 && has(a, "A") && has(g, "G") && has(f, "R"), msg);
+
+    chmod(ro, 0755);
+    snprintf(line, sizeof line, "rm -rf %s", top);
+    if (system(line) != 0)
+        fprintf(stderr, "정리 실패: %s\n", top);
+}
+
 static void test_roundtrip(void)
 {
     printf("── ②③ 백업 → 실행 → 되돌리기 ──\n");
@@ -186,6 +227,12 @@ static void test_roundtrip(void)
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
 
     CHECK(run("cat a > /dev/null") == 0, "바뀌는 게 없는 명령 → 백업 안 함(0)");
+
+    if (geteuid() == 0)
+        printf("SKIP  root는 읽기 전용 폴더도 지워서 '일부만 지움'을 못 만듦\n");
+    else
+        partial_rm("half", "일부만 지운 rm -rf → 지워진 것만 복구");
+    CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
 }
 
 /* 다른 파일시스템(/dev/shm, tmpfs)에 있는 파일.
@@ -259,6 +306,10 @@ static void test_cross_device(void)
             to[n] = '\0';
         CHECK(n >= 0 && strcmp(to, "some/target") == 0, "다른 파일시스템 심볼릭 링크 rm → 복구");
     }
+
+    snprintf(p, sizeof p, "%s/half", shm);
+    if (geteuid() != 0)
+        partial_rm(p, "다른 파일시스템에서 일부만 지운 rm -rf → 지워진 것만 복구");
 
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
     snprintf(cmd, sizeof cmd, "rm -rf %s", shm);

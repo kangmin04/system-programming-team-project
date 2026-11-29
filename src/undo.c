@@ -361,7 +361,10 @@ static int save_tree(const char *src, const char *dst)
     return S_ISREG(st.st_mode) ? copy_file(src, dst) : -1;
 }
 
-/* rm -rf 와 같음. 없으면 성공 취급 */
+/* rm -rf 와 같음. 없으면 성공 취급
+ *   읽기 전용 폴더 → 먼저 주인 권한(rwx)을 켜고 비움
+ *     save_tree가 원래 권한을 그대로 옮겨서 백업에도 읽기 전용 폴더가 생긴다
+ *     지우는 건 safesh가 만든 백업이나 반쯤 만든 복구본뿐이라 권한을 바꿔도 된다 */
 static int rm_tree(const char *p)
 {
     struct stat st;
@@ -369,11 +372,13 @@ static int rm_tree(const char *p)
     if (lstat(p, &st) < 0)
         return errno == ENOENT ? 0 : -1;
     if (S_ISDIR(st.st_mode)) {
-        DIR *d = opendir(p);
+        DIR *d;
         struct dirent *e;
         char s[BIG];
 
-        if (!d)
+        if ((st.st_mode & S_IRWXU) != S_IRWXU)
+            chmod(p, st.st_mode | S_IRWXU);
+        if (!(d = opendir(p)))
             return -1;
         while ((e = readdir(d))) {
             if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
@@ -409,6 +414,49 @@ static int move_tree(const char *src, const char *dst)
     rm_tree(dst);
     errno = e;
     return -1;
+}
+
+/*
+ * 백업 src를 이미 있는 dst에 합침 (rm 되돌리기용)
+ *   rm -rf가 일부만 지우고 실패한 경우를 위해 있음
+ *     예) rm -rf p 가 읽기 전용 폴더 p/ro 에서 막힘 → p/a는 지워졌고 p, p/ro/f는 남음
+ *         p가 있다고 통째로 건너뛰면 p/a는 못 살리고, 백업은 되돌리기 끝에 지워져 버린다
+ *   dst 없음 → move_tree로 통째로 옮김
+ *   둘 다 폴더 → 안으로 내려가 항목마다 같은 방식
+ *   그 밖 (dst에 이미 파일이 있음) → 덮지 않고 건너뜀
+ *     남은 원본, rm -i에서 n, 지운 뒤 같은 이름으로 새로 만든 파일
+ *   src 없음 → 지난번 되돌리기에서 이미 옮김 → 성공 취급
+ *   하나가 실패해도 나머지는 계속 → 다시 되돌리면 빠진 것만 마저 옮김
+ */
+static int merge_tree(const char *src, const char *dst)
+{
+    struct stat s, d;
+    DIR *dp;
+    struct dirent *e;
+    char a[BIG], b[BIG];
+    int ret = 0, err = 0;
+
+    if (lstat(dst, &d) < 0)
+        return errno == ENOENT ? move_tree(src, dst) : -1;
+    if (lstat(src, &s) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(s.st_mode) || !S_ISDIR(d.st_mode))
+        return 0;
+    if (!(dp = opendir(src)))
+        return -1;
+    while ((e = readdir(dp))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        snprintf(a, sizeof a, "%s/%s", src, e->d_name);
+        snprintf(b, sizeof b, "%s/%s", dst, e->d_name);
+        if (merge_tree(a, b) < 0 && ret == 0) {
+            ret = -1;
+            err = errno; /* 처음 실패한 원인을 남김 */
+        }
+    }
+    closedir(dp);
+    errno = err;
+    return ret;
 }
 
 /* 없으면 만들고, 이미 있으면 그냥 성공 */
@@ -696,8 +744,9 @@ int undo_backup(const UndoPlan *plan, const char *line)
 
 /*
  * 메모 한 줄을 반대로
- *   DEL  → 백업을 원래 자리로 rename
+ *   DEL  → 백업을 원래 자리로 옮김
  *          이미 같은 이름 있음 (rm -i에서 n, 새로 만든 파일) → 덮지 않고 건너뜀
+ *          폴더가 남아 있음 (rm -rf가 일부만 지움) → 안에서 없어진 것만 채움 (merge_tree)
  *   MOVE → b를 a로 옮김 → 백업해 둔 원래 b 살리기
  *          a가 그대로 있음 → mv가 안 일어남 → 옮기기는 건너뜀
  *          원래 b는 b 자리가 비었을 때만 살림 (mv가 안 일어났으면 b가 그대로 있음)
@@ -714,9 +763,7 @@ static int restore_one(const Change *c, const char *dir, int i)
     snprintf(bk, sizeof bk, "%s/%d", dir, i);
     switch (c->kind) {
     case CH_DEL:
-        if (lstat(c->path, &st) == 0)
-            return 0;
-        return move_tree(bk, c->path);
+        return merge_tree(bk, c->path);
     case CH_MOVE:
         if (lstat(c->path, &st) < 0 && move_tree(c->dest, c->path) < 0)
             return -1;
