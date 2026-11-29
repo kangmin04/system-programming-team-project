@@ -60,7 +60,7 @@ const char *parse_errmsg(void);
  * ------------------------------------------------------------------------- */
 struct launch_opts {
     int capture_stderr; /* 1이면 stderr를 화면에 그대로 내보내면서 끝부분을 errbuf에 보관 (F6용) */
-    int isolate; /* 격리 실행 (2차 확장, 지금은 훅 자리만 있음) */
+    int isolate; /* 1이면 자식이 exec 전에 isolate_enter()로 필름 위에 올라간다 (isolate.h) */
 };
 
 /* 파이프라인을 실행하고 끝날 때까지 기다린다.

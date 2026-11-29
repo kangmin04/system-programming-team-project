@@ -53,6 +53,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "isolate.h"
 #include "shell.h"
 
 /* shell_init_signals()를 불렀는지. 부른 셸만 프로세스 그룹과 터미널을 다룬다.
@@ -114,13 +115,6 @@ static void child_reset_signals(void)
     signal(SIGTSTP, SIG_DFL);
     signal(SIGTTOU, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
-}
-
-/* 격리 훅 (2차 확장). fork 뒤 exec 전에 불린다. 지금은 아무것도 안 한다. */
-static int isolate_prepare(const Cmd *c)
-{
-    (void)c;
-    return 0;
 }
 
 /* from을 to 번호로 옮기고 원래 fd는 닫는다. */
@@ -186,6 +180,11 @@ static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd, const 
         move_fd(errpipe[1], STDERR_FILENO);
     }
 
+    /* 격리 (2차 확장): 리다이렉션보다 먼저 한다.
+     * "격리 echo hi > a.txt"에서 a.txt를 먼저 열면 필름 밑의 진짜 a.txt가 열려서 덮어써진다. */
+    if (o && o->isolate && isolate_enter() < 0)
+        _exit(126);
+
     /* 리다이렉션은 파이프 연결 뒤에 해야 파이프를 덮어쓴다 */
     if (c->in && redirect_fd(c->in, O_RDONLY, STDIN_FILENO) < 0)
         _exit(1);
@@ -195,9 +194,6 @@ static void run_child(const Cmd *c, int in_fd, int out_fd, int unused_fd, const 
         if (redirect_fd(c->out, flags, STDOUT_FILENO) < 0)
             _exit(1);
     }
-
-    if (o && o->isolate && isolate_prepare(c) < 0)
-        _exit(1);
 
     /* "> 파일"처럼 명령 없이 리다이렉션만 있으면 파일만 만들고 끝 (bash와 같음) */
     if (c->argv[0] == NULL)

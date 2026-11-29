@@ -254,8 +254,15 @@ const char *hint_for(const char *cmd);
 
 ### 먼저 확인할 것
 
-- [ ] mount와 namespace 생성은 root 권한이 필요하다. `sudo`로 돌리는 작은 도우미 프로그램을 둘지, 비특권 user namespace를 쓸지 정한다.
-- [ ] Ubuntu 24.04는 비특권 user namespace를 기본으로 제한하는 것으로 알고 있다. 팀 VM에서는 확인하지 않았다.
+- [x] mount와 namespace 생성은 root 권한이 필요하다. `sudo`로 돌리는 작은 도우미 프로그램을 둘지, 비특권 user namespace를 쓸지 정한다. → 비특권 user namespace로 정했다.
+- [x] Ubuntu 24.04는 비특권 user namespace를 기본으로 제한하는 것으로 알고 있다. 팀 VM에서는 확인하지 않았다. → VM에서 확인했다(`kernel.apparmor_restrict_unprivileged_userns = 1`). `safesh`에만 user namespace를 허용하는 AppArmor 프로필(`tools/install-apparmor.sh`)을 한 번 설치한다.
+
+### 1단계 동작 (구현됨)
+
+- `격리 <명령>`은 현재 폴더 위에 overlayfs를 덮고, 그 명령 하나만 그 위에서 실행한다. 셸과 다른 터미널은 진짜 폴더를 본다.
+- 끝나면 위층을 훑어 지움, 새로 생김, 내용 바뀜, 통째로 바뀜 목록을 보여 주고, Enter면 반영하고 다른 키면 버린다.
+- 반영은 되돌리기 엔진으로 백업한 뒤 하므로 `되돌리기`로 되돌릴 수 있고, F2 타임라인에도 나온다. 바뀐 것이 64개를 넘으면 경고한 뒤 백업 없이 반영한다.
+- 한계: 파이프(`|`)는 아직 안 된다. 현재 폴더 밖(예: `~/.cache`)에 쓰는 변경은 막지 못한다.
 
 ## 위험과 미정 사항
 

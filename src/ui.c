@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "errtrans.h"
@@ -36,4 +37,28 @@ int ui_explain(const char *errtext, int status)
         desc += sizeof arrow - 1;
     ui_msg(UI_TIP, "💡 쉽게 말하면: %s", desc);
     return 1;
+}
+
+int ui_confirm(const char *prompt)
+{
+    struct termios old, raw;
+    unsigned char c = 0;
+
+    if (!isatty(STDIN_FILENO))
+        return 1;
+    fputs(prompt, stderr);
+    if (tcgetattr(STDIN_FILENO, &old) < 0)
+        return 0;
+    /* 줄 단위 말고 키 하나씩, 화면에 찍지 않고, Ctrl+C도 그냥 글자로 받는다 */
+    raw = old;
+    raw.c_lflag &= ~(ICANON | ECHO | ISIG);
+    raw.c_iflag &= ~ICRNL;
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(STDIN_FILENO, TCSADRAIN, &raw);
+    if (read(STDIN_FILENO, &c, 1) != 1)
+        c = 0;
+    tcsetattr(STDIN_FILENO, TCSADRAIN, &old);
+    fputc('\n', stderr);
+    return c == '\r' || c == '\n';
 }
