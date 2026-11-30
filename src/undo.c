@@ -753,6 +753,7 @@ int undo_backup(const UndoPlan *plan, const char *line)
  *          두 단계를 따로 확인 → 둘째 단계만 실패해도 다시 되돌리기로 마저 할 수 있음
  *   MOD  → 백업 내용을 원래 파일에 복사
  *   NEW  → 그 파일 삭제 (이미 없으면 성공 취급)
+ *          폴더면 통째로 삭제 (격리 반영은 폴더도 새로 만든다)
  * 옮기기는 move_tree: 백업 폴더와 다른 파일시스템이면 rename 대신 복사 + 삭제
  */
 static int restore_one(const Change *c, const char *dir, int i)
@@ -773,7 +774,9 @@ static int restore_one(const Change *c, const char *dir, int i)
     case CH_MOD:
         return copy_file(bk, c->path);
     case CH_NEW:
-        return (unlink(c->path) == 0 || errno == ENOENT) ? 0 : -1;
+        if (lstat(c->path, &st) < 0)
+            return errno == ENOENT ? 0 : -1;
+        return S_ISDIR(st.st_mode) ? rm_tree(c->path) : unlink(c->path);
     }
     return -1;
 }

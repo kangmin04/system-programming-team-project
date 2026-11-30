@@ -19,4 +19,8 @@ void ui_msg(enum ui_tone tone, const char *fmt, ...) __attribute__((format(print
  * 반환: 1 띄움, 0 사전에 없음 */
 int ui_explain(const char *errtext, int status);
 
+/* prompt를 띄우고 키 하나를 받는다. Enter면 1, 그 밖의 키면 0.
+ * 터미널이 아니면(스크립트로 입력을 흘려 넣을 때) 묻지 않고 1 */
+int ui_confirm(const char *prompt);
+
 #endif /* UI_H */

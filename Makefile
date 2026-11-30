@@ -19,10 +19,10 @@ LDLIBS  = -pthread -lncursesw
 
 HDRS = $(wildcard include/*.h)
 SRCS = src/main.c src/builtin.c src/ui.c src/parse.c src/exec.c src/lineedit.c src/complete.c \
-       src/undo.c src/errtrans.c src/tui_timeline.c
+       src/undo.c src/errtrans.c src/tui_timeline.c src/isolate.c
 
 TESTS = build/test_parse build/test_complete build/test_errtrans build/test_undo \
-        build/test_timeline
+        build/test_timeline build/test_isolate
 
 safesh: $(SRCS) $(HDRS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -pthread -o $@ $(SRCS) $(LDLIBS)
@@ -45,6 +45,10 @@ build/test_undo: tests/test_undo.c src/undo.c $(HDRS) | build
 build/test_timeline: tests/test_timeline.c src/tui_timeline.c src/undo.c $(HDRS) | build
 	$(CC) $(CFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_timeline.c src/tui_timeline.c \
 		src/undo.c -lncursesw
+
+# 진짜 ./safesh를 가짜 터미널에 띄워 치는 끝-끝 테스트라 safesh가 먼저 있어야 한다
+build/test_isolate: tests/test_isolate.c | build safesh
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_isolate.c -lutil
 
 # 줄 편집기는 손으로 쳐 봐야 하는 데모라 test에 넣지 않는다: ./build/test_lineedit
 build/test_lineedit: tests/test_lineedit.c src/lineedit.c src/complete.c $(HDRS) | build

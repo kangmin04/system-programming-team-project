@@ -1,0 +1,15 @@
+# safesh에게 user namespace를 허용하는 AppArmor 프로필 (격리 기능용)
+#
+# Ubuntu 23.10부터 kernel.apparmor_restrict_unprivileged_userns=1 이라서
+# 일반 프로그램이 user namespace를 만들면 그 안에서 아무 권한도 못 얻는다.
+# /etc/apparmor.d/lxc-unshare와 같은 방식으로, 이 이름의 실행 파일에만 허용한다.
+# 다른 제한은 걸지 않는다(unconfined). 홈 아래 어느 폴더에서 빌드해도 맞도록 경로에 *를 쓴다.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile safesh /home/*/**/safesh flags=(unconfined) {
+  userns,
+
+  include if exists <local/safesh>
+}

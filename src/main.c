@@ -18,11 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <termios.h>
 #include <unistd.h>
 
 #include "builtin.h"
 #include "errtrans.h"
+#include "isolate.h"
 #include "lineedit.h"
 #include "shell.h"
 #include "timeline.h"
@@ -147,25 +147,7 @@ static void print_status_line(void)
  * 터미널이 아니면(스크립트로 입력을 흘려 넣을 때) 묻지 않고 실행한다. */
 static int confirm_enter(void)
 {
-    struct termios old, raw;
-    unsigned char c = 0;
-
-    if (!isatty(STDIN_FILENO))
-        return 1;
-    fprintf(stderr, "  실행하려면 Enter, 취소하려면 다른 키를 누르세요.");
-    if (tcgetattr(STDIN_FILENO, &old) < 0)
-        return 0;
-    raw = old;
-    raw.c_lflag &= ~(ICANON | ECHO | ISIG);
-    raw.c_iflag &= ~ICRNL;
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-    tcsetattr(STDIN_FILENO, TCSADRAIN, &raw);
-    if (read(STDIN_FILENO, &c, 1) != 1)
-        c = 0;
-    tcsetattr(STDIN_FILENO, TCSADRAIN, &old);
-    fprintf(stderr, "\n");
-    if (c == '\r' || c == '\n')
+    if (ui_confirm("  실행하려면 Enter, 취소하려면 다른 키를 누르세요."))
         return 1;
     fprintf(stderr, "취소했어요.\n");
     return 0;
@@ -210,6 +192,38 @@ static void explain_failure(const Pipeline *pl, int status, const char *errbuf)
     ui_explain(errbuf, status);
 }
 
+/* "격리 <명령>"을 처리한다 (2차 확장). pl은 "격리"를 뗀 뒤다.
+ * 실행 중에는 진짜 폴더가 안 바뀌므로 실행 전 영향 분석·백업(3, 4단계)은 하지 않는다.
+ * 끝난 뒤 isolate_finish가 실제로 바뀐 목록을 보고, 반영할 때 그 목록으로 백업한다. */
+static int run_isolated(const char *line, const Pipeline *pl, int *status)
+{
+    char errbuf[ERRBUF_SIZE];
+    struct launch_opts opts = {0, 1};
+
+    if (pl->cmds[0].argv[0] == NULL) {
+        fprintf(stderr, "safesh: 격리할 명령을 같이 적어 주세요. 예: 격리 make clean\n");
+        *status = 2;
+        return 0;
+    }
+    if (pl->n > 1) {
+        fprintf(stderr, "safesh: 격리는 아직 파이프(|) 없이 명령 하나만 돼요\n");
+        *status = 2;
+        return 0;
+    }
+    if (isolate_begin() < 0) {
+        *status = 1;
+        return 0;
+    }
+
+    opts.capture_stderr = should_capture(pl);
+    *status = exec_pipeline(pl, &opts, errbuf, sizeof errbuf);
+    if (opts.capture_stderr)
+        explain_failure(pl, *status, errbuf);
+
+    isolate_finish(line);
+    return 0;
+}
+
 /* line 한 줄을 처리한다. 반환: 0 계속, 1 셸 종료. *status는 마지막 종료 코드 */
 static int run_line(const char *line, int *status)
 {
@@ -228,6 +242,10 @@ static int run_line(const char *line, int *status)
         *status = 2;
         return 0;
     }
+
+    /* 1-1. 격리: 첫 단어가 "격리"면 떼어 내고 따로 처리한다 */
+    if (isolate_strip(&pl))
+        return run_isolated(line, &pl, status);
 
     /* 2. 내장 명령 */
     r = run_builtin(&pl, status);
