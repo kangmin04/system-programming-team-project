@@ -182,6 +182,69 @@ static void partial_rm(const char *top, const char *msg)
         fprintf(stderr, "정리 실패: %s\n", top);
 }
 
+/* 백업만 하고 명령은 실행하지 않음 = rm -i에서 n을 누른 것과 같음 */
+static int backup_only(const char *line)
+{
+    Pipeline pl;
+    mk(&pl, line);
+    undo_plan(&pl, &P);
+    return undo_backup(&P, line);
+}
+
+/* 옆 이름 = <path>.되돌리기-<id> */
+static const char *aside(const char *path, int id)
+{
+    static char out[700];
+    snprintf(out, sizeof out, "%s.되돌리기-%d", path, id);
+    return out;
+}
+
+/* rm으로 지운 자리를 다른 파일이 차지한 뒤 되돌리기. dir 안에서 한다 (. 또는 /dev/shm/...)
+ *   새로 만든 파일은 덮지 않고, 원본은 옆 이름으로 살아 있어야 한다
+ *   원본이 그대로 남은 경우(rm -i에서 n)는 옆 이름을 만들지 않는다 */
+static void name_taken(const char *dir, const char *tag)
+{
+    char c[600], d[600], dx[600], k[600], line[700], msg[200];
+    int id;
+
+    snprintf(c, sizeof c, "%s/taken", dir);
+    snprintf(d, sizeof d, "%s/takendir", dir);
+    snprintf(dx, sizeof dx, "%s/takendir/x", dir);
+    snprintf(k, sizeof k, "%s/kept", dir);
+
+    put(c, "ORIG");
+    snprintf(line, sizeof line, "rm %s", c);
+    run(line);
+    put(c, "NEW");
+    id = undo_last();
+    snprintf(msg, sizeof msg, "%s지운 뒤 같은 이름 새 파일 → 새 파일 유지, 원본은 옆 이름으로",
+             tag);
+    CHECK(id > 0 && has(c, "NEW") && has(aside(c, id), "ORIG"), msg);
+    unlink(aside(c, id));
+    unlink(c);
+
+    mkdir(d, 0755);
+    put(dx, "X");
+    snprintf(line, sizeof line, "rm -r %s", d);
+    run(line);
+    put(d, "FILE");
+    id = undo_last();
+    snprintf(line, sizeof line, "%s/x", aside(d, id));
+    snprintf(msg, sizeof msg, "%s지운 폴더 자리에 파일 → 파일 유지, 폴더는 옆 이름으로", tag);
+    CHECK(id > 0 && has(d, "FILE") && has(line, "X"), msg);
+    snprintf(line, sizeof line, "rm -rf %s %s", d, aside(d, id));
+    if (system(line) != 0)
+        fprintf(stderr, "정리 실패: %s\n", d);
+
+    put(k, "K");
+    snprintf(line, sizeof line, "rm %s", k);
+    backup_only(line);
+    id = undo_last();
+    snprintf(msg, sizeof msg, "%s원본이 그대로 남음(rm -i에서 n) → 옆 이름 안 만듦", tag);
+    CHECK(id > 0 && has(k, "K") && !exists(aside(k, id)), msg);
+    unlink(k);
+}
+
 static void test_roundtrip(void)
 {
     printf("── ②③ 백업 → 실행 → 되돌리기 ──\n");
@@ -232,6 +295,7 @@ static void test_roundtrip(void)
         printf("SKIP  root는 읽기 전용 폴더도 지워서 '일부만 지움'을 못 만듦\n");
     else
         partial_rm("half", "일부만 지운 rm -rf → 지워진 것만 복구");
+    name_taken(".", "");
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
 }
 
@@ -310,6 +374,7 @@ static void test_cross_device(void)
     snprintf(p, sizeof p, "%s/half", shm);
     if (geteuid() != 0)
         partial_rm(p, "다른 파일시스템에서 일부만 지운 rm -rf → 지워진 것만 복구");
+    name_taken(shm, "다른 파일시스템: ");
 
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
     snprintf(cmd, sizeof cmd, "rm -rf %s", shm);
