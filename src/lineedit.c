@@ -297,11 +297,13 @@ int read_line(const char *prompt, char *out, size_t cap)
                     command = 1;
             char choices[128][256];
             int n = complete_candidates(prefix, command, choices, 128);
-            if (n == 1) {
-                size_t add = strlen(choices[0]);
-                if (add >= pn && strncmp(choices[0], prefix, pn) == 0)
-                    insert(out, &len, &cur, cap, choices[0] + pn, add - pn);
-            } else if (n > 1) {
+            /* bash처럼: 후보들의 공통 앞부분이 지금 입력보다 길면 거기까지 채운다.
+             * 예) notes1, notes2가 있을 때 "no" + Tab → "notes". 후보가 1개면 그 이름 전체.
+             * 128개를 꽉 채웠으면 잘린 목록이라 공통 부분을 믿을 수 없어 채우지 않는다. */
+            size_t common = n < 128 ? complete_common_prefix(choices, n) : 0;
+            if (common > pn && strncmp(choices[0], prefix, pn) == 0) {
+                insert(out, &len, &cur, cap, choices[0] + pn, common - pn);
+            } else if (n > 1) { // 더 채울 게 없으면 목록을 보여 준다
                 printf("\n");
                 for (int i = 0; i < n; i++)
                     printf("%s%s", choices[i], i == n - 1 ? "\n" : "  ");

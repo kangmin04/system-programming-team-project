@@ -11,6 +11,16 @@ int main(void)
         if (!strcmp(c[i], "pwd"))
             found = 1;
     assert(found);
+
+    /* 공통 앞부분: notes1, notes2 → "notes" (5바이트). bash의 no<Tab> → notes */
+    char p[3][256] = {"notes1", "notes2", "notes/"};
+    assert(complete_common_prefix(p, 2) == 5);
+    assert(complete_common_prefix(p, 3) == 5);
+    assert(complete_common_prefix(p, 1) == 6); /* 후보 1개면 이름 전체 */
+    assert(complete_common_prefix(p, 0) == 0);
+    /* 가나 / 가다: "가" 다음 글자의 첫 바이트(0xEB)가 같아도 글자 중간에서 끊지 않는다 */
+    char k[2][256] = {"가나", "가다"};
+    assert(complete_common_prefix(k, 2) == strlen("가"));
     assert(!strcmp(line_hint("cd"), "폴더 이동"));
     assert(!strcmp(line_hint("sleep"), "정해진 시간 동안 기다리기"));
 
