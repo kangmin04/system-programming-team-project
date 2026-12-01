@@ -181,6 +181,7 @@ static int plan_mv(UndoPlan *plan, const char *ops[], int n)
  * cp a b → b가 있으면 "내용 바뀜", 없으면 "새로 생김"
  *   인자 2개 아님, b가 폴더 → 지원 X
  *   a 없음, a가 폴더(-r 없음) → cp가 실패함 → 메모 없음
+ *   b를 stat조차 못 함 (권한 없는 폴더 안, 경로 중간이 파일) → cp도 못 만듦 → 메모 없음
  */
 static int plan_cp(UndoPlan *plan, const char *ops[], int n)
 {
@@ -194,22 +195,25 @@ static int plan_cp(UndoPlan *plan, const char *ops[], int n)
     }
     if (stat(ops[0], &st) < 0 || S_ISDIR(st.st_mode))
         return 0;
-    return add(plan, lstat(ops[1], &st) == 0 ? CH_MOD : CH_NEW, ops[1],
-               NULL); // b 존재하면 CH_MOD , b 없으면 CH_NEW
+    if (lstat(ops[1], &st) == 0)
+        return add(plan, CH_MOD, ops[1], NULL);                   // b 존재하면 CH_MOD
+    return errno == ENOENT ? add(plan, CH_NEW, ops[1], NULL) : 0; // b 없으면 CH_NEW
 }
 
 /*
  * > 파일, >> 파일 → 있으면 "내용 바뀜", 없으면 "새로 생김"
  *   >>도 내용이 바뀌는 거라 > 와 같게 처리
  *   /dev/null, 폴더 같은 일반 파일 아닌 것 → 지킬 내용 없음 → 건너뜀
+ *   stat조차 못 함 (권한 없는 폴더 안, 경로 중간이 파일) → 셸도 못 만듦 → 건너뜀
+ *     "새로 생김"으로 적으면 되돌릴 때 같은 이유로 실패해서, 그 앞의 변경까지 못 되돌린다
  */
 static int plan_redirect(UndoPlan *plan, const char *out)
 {
     struct stat st;
 
     if (stat(out, &st) < 0)
-        return add(plan, CH_NEW, out, NULL); // 파일 없으면 CH_NEW
-    if (!S_ISREG(st.st_mode))                // 일반 파일 아니면 건너뜀.
+        return errno == ENOENT ? add(plan, CH_NEW, out, NULL) : 0; // 파일 없으면 CH_NEW
+    if (!S_ISREG(st.st_mode)) // 일반 파일 아니면 건너뜀.
         return 0;
     return add(plan, CH_MOD, out, NULL);
 }
@@ -827,7 +831,7 @@ int undo_backup(const UndoPlan *plan, const char *line)
  *          원래 b는 b 자리가 비었을 때만 살림 (mv가 안 일어났으면 b가 그대로 있음)
  *          두 단계를 따로 확인 → 둘째 단계만 실패해도 다시 되돌리기로 마저 할 수 있음
  *   MOD  → 백업 내용을 원래 파일에 복사
- *   NEW  → 그 파일 삭제 (이미 없으면 성공 취급)
+ *   NEW  → 그 파일 삭제 (이미 없으면 성공 취급. 경로 중간이 파일이어도 없는 것)
  *          폴더면 통째로 삭제 (격리 반영은 폴더도 새로 만든다)
  * 옮기기는 move_tree: 백업 폴더와 다른 파일시스템이면 rename 대신 복사 + 삭제
  */
@@ -850,7 +854,7 @@ static int restore_one(const Change *c, const char *dir, int i, int id)
         return copy_file(bk, c->path);
     case CH_NEW:
         if (lstat(c->path, &st) < 0)
-            return errno == ENOENT ? 0 : -1;
+            return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
         return S_ISDIR(st.st_mode) ? rm_tree(c->path) : unlink(c->path);
     }
     return -1;

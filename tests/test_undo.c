@@ -182,6 +182,36 @@ static void partial_rm(const char *top, const char *msg)
         fprintf(stderr, "정리 실패: %s\n", top);
 }
 
+/* 셸이 만들 수 없는 대상(권한 없는 폴더 안, 경로 중간이 파일)은 "새로 생김"으로 적지 않는다.
+ * 적으면 되돌릴 때 같은 이유로 실패해서, 그 앞의 변경까지 영영 못 되돌린다 */
+static void test_failed_target(void)
+{
+    printf("── 만들 수 없는 대상 ──\n");
+    put("ft_file", "F");
+    CHECK(plan("echo hi > ft_file/x") == 0 && P.unsupported == 0,
+          "> 파일/x (경로 중간이 파일) → 메모 없음");
+    CHECK(plan("cp ft_file ft_file/x") == 0 && P.unsupported == 0, "cp a 파일/x → 메모 없음");
+
+    if (geteuid() == 0) {
+        printf("SKIP  root는 권한 없는 폴더도 열어서 EACCES를 못 만듦\n");
+    } else {
+        mkdir("ft_locked", 0755);
+        chmod("ft_locked", 0);
+        CHECK(plan("echo hi > ft_locked/x") == 0, "> 권한 없는 폴더/x → 메모 없음");
+        CHECK(plan("cp ft_file ft_locked/x") == 0, "cp a 권한 없는 폴더/x → 메모 없음");
+
+        /* 앞의 rm이 뒤의 실패한 명령에 막히지 않고 되돌려지는지 */
+        put("ft_keep", "K");
+        run("rm ft_keep");
+        run("echo hi > ft_locked/x"); /* sh가 Permission denied를 찍는 게 정상 */
+        CHECK(undo_last() > 0 && has("ft_keep", "K"), "실패한 > 뒤에도 앞의 rm 되돌리기");
+        chmod("ft_locked", 0755);
+        rmdir("ft_locked");
+        unlink("ft_keep");
+    }
+    unlink("ft_file");
+}
+
 /* 백업만 하고 명령은 실행하지 않음 = rm -i에서 n을 누른 것과 같음 */
 static int backup_only(const char *line)
 {
@@ -395,6 +425,7 @@ int main(void)
 
     test_plan();
     test_roundtrip();
+    test_failed_target();
     test_cross_device();
 
     printf("\n%d PASS, %d FAIL\n", pass, fail);
