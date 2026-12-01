@@ -275,6 +275,46 @@ static void name_taken(const char *dir, const char *tag)
     unlink(k);
 }
 
+/* mv a b (b가 원래 있었음) 뒤에 자리가 바뀐 채로 되돌리기. dir 안에서 한다
+ *   같은 이름 a를 새로 만듦 → 새 a 유지, 옮겨 간 a는 옆 이름으로, 덮인 b는 b로
+ *   mv가 안 일어남(mv -i에서 n) → 아무것도 안 바꾸고 옆 이름도 안 만듦
+ *   mv 뒤에 b를 지움 → 막히지 않고 덮인 b를 살림 */
+static void move_taken(const char *dir, const char *tag)
+{
+    char a[600], b[600], line[1300], msg[200];
+    int id;
+
+    snprintf(a, sizeof a, "%s/mva", dir);
+    snprintf(b, sizeof b, "%s/mvb", dir);
+    snprintf(line, sizeof line, "mv %s %s", a, b);
+
+    put(a, "A");
+    put(b, "OLDB");
+    run(line);
+    put(a, "NEWA");
+    id = undo_last();
+    snprintf(msg, sizeof msg, "%smv 뒤 같은 이름 새 파일 → 새 a 유지, 옮긴 a는 옆 이름, b 복구",
+             tag);
+    CHECK(id > 0 && has(a, "NEWA") && has(aside(a, id), "A") && has(b, "OLDB"), msg);
+    unlink(aside(a, id));
+
+    put(a, "A");
+    put(b, "B");
+    backup_only(line);
+    id = undo_last();
+    snprintf(msg, sizeof msg, "%smv가 안 일어남(mv -i에서 n) → 그대로, 옆 이름 안 만듦", tag);
+    CHECK(id > 0 && has(a, "A") && has(b, "B") && !exists(aside(a, id)), msg);
+
+    put(b, "OLDB");
+    run(line);
+    unlink(b);
+    id = undo_last();
+    snprintf(msg, sizeof msg, "%smv 뒤 b를 지움 → 막히지 않고 덮인 b 복구", tag);
+    CHECK(id > 0 && has(b, "OLDB"), msg);
+    unlink(a);
+    unlink(b);
+}
+
 static void test_roundtrip(void)
 {
     printf("── ②③ 백업 → 실행 → 되돌리기 ──\n");
@@ -326,6 +366,7 @@ static void test_roundtrip(void)
     else
         partial_rm("half", "일부만 지운 rm -rf → 지워진 것만 복구");
     name_taken(".", "");
+    move_taken(".", "");
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
 }
 
@@ -405,6 +446,7 @@ static void test_cross_device(void)
     if (geteuid() != 0)
         partial_rm(p, "다른 파일시스템에서 일부만 지운 rm -rf → 지워진 것만 복구");
     name_taken(shm, "다른 파일시스템: ");
+    move_taken(shm, "다른 파일시스템: ");
 
     CHECK(undo_last() == 0, "더 되돌릴 것 없음 → 0");
     snprintf(cmd, sizeof cmd, "rm -rf %s", shm);
