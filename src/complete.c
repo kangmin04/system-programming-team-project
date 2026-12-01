@@ -427,3 +427,20 @@ int complete_candidates(const char *prefix, int command_position, char out[][256
     }
     return n;
 }
+size_t complete_common_prefix(char cand[][256], int n)
+{
+    if (n <= 0)
+        return 0;
+    size_t k = strlen(cand[0]);
+    for (int i = 1; i < n; i++) {
+        size_t j = 0;
+        while (j < k && cand[i][j] == cand[0][j])
+            j++;
+        k = j;
+    }
+    /* "가나"와 "가다"처럼 다음 글자의 첫 바이트가 같으면 글자 중간에서 멈춘다.
+     * 이어지는 바이트(10xxxxxx) 앞에서 끊긴 것이면 그 글자 시작까지 물러난다. */
+    while (k && ((unsigned char)cand[0][k] & 0xC0) == 0x80)
+        k--;
+    return k;
+}
