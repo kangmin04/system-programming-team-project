@@ -537,6 +537,42 @@ static int merge_tree(const char *src, const char *dst, int id)
     return ret;
 }
 
+/*
+ * mv a b 되돌리기 (a = c->path, b = c->dest, bk = mv가 덮어쓴 원래 b의 백업. b가 없었으면 bk도 없음)
+ *   1) b에 있는 것(= 옮겨 간 a)을 a로 되돌림
+ *        a 자리가 비었음 → 그대로 옮김
+ *        a 자리에 무언가 있음
+ *          b가 아직 원래 b (bk와 같음) → mv가 안 일어남 (mv -i에서 n, mv 실패) → 할 일 없음
+ *          b가 원래 b가 아님 → mv 뒤에 같은 이름 a를 새로 만듦
+ *            → 새 a는 두고, 옮겨 간 a를 옆 이름으로 살림 (b 자리를 비워야 원래 b를 살릴 수 있음)
+ *            그냥 건너뛰면 원래 b를 못 살리고, 되돌리기 끝에 백업이 지워져 영영 사라진다
+ *          bk 없음 → mv가 안 일어났는지 새로 만든 건지 모름. 잃을 것이 없으니 그대로 둠
+ *        b가 없음 (mv 뒤에 b를 지우거나 옮김) → 되돌릴 것 없음. 실패로 두면 되돌리기가 계속 막힌다
+ *   2) 원래 b를 백업에서 살림 (b 자리가 비었을 때만)
+ *   1)이 끝난 뒤 2)만 실패해도 다시 되돌리면 1)은 b가 없어서 건너뛰고 2)만 마저 함
+ */
+static int restore_move(const Change *c, const char *bk, int id)
+{
+    struct stat a, b, k;
+    int have_bk = lstat(bk, &k) == 0;
+
+    if (lstat(c->dest, &b) == 0) {
+        if (lstat(c->path, &a) < 0) {
+            if (errno != ENOENT || move_tree(c->dest, c->path) < 0)
+                return -1;
+        } else if (have_bk && !same_entry(bk, c->dest, &k, &b)) {
+            if (restore_aside(c->dest, c->path, id) < 0)
+                return -1;
+        }
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+
+    if (!have_bk || lstat(c->dest, &b) == 0)
+        return 0;
+    return errno == ENOENT ? move_tree(bk, c->dest) : -1;
+}
+
 /* 없으면 만들고, 이미 있으면 그냥 성공 */
 static int mkdir_if_missing(const char *p)
 {
@@ -826,10 +862,10 @@ int undo_backup(const UndoPlan *plan, const char *line)
  *          원본이 그대로 있음 (rm -i에서 n) → 건너뜀
  *          같은 이름으로 새로 만든 파일이 있음 → 덮지 않고 원본을 옆 이름으로 살림
  *          폴더가 남아 있음 (rm -rf가 일부만 지움) → 안에서 없어진 것만 채움 (merge_tree)
- *   MOVE → b를 a로 옮김 → 백업해 둔 원래 b 살리기
- *          a가 그대로 있음 → mv가 안 일어남 → 옮기기는 건너뜀
- *          원래 b는 b 자리가 비었을 때만 살림 (mv가 안 일어났으면 b가 그대로 있음)
- *          두 단계를 따로 확인 → 둘째 단계만 실패해도 다시 되돌리기로 마저 할 수 있음
+ *   MOVE → b를 a로 옮김 → 백업해 둔 원래 b 살리기 (restore_move)
+ *          mv가 안 일어남 → 건너뜀
+ *          같은 이름 a를 새로 만듦 → 새 a는 두고, 옮겨 간 a를 옆 이름으로 살림
+ *          mv 뒤에 b가 없어짐 → 원래 b만 살림
  *   MOD  → 백업 내용을 원래 파일에 복사
  *   NEW  → 그 파일 삭제 (이미 없으면 성공 취급. 경로 중간이 파일이어도 없는 것)
  *          폴더면 통째로 삭제 (격리 반영은 폴더도 새로 만든다)
@@ -845,11 +881,7 @@ static int restore_one(const Change *c, const char *dir, int i, int id)
     case CH_DEL:
         return merge_tree(bk, c->path, id);
     case CH_MOVE:
-        if (lstat(c->path, &st) < 0 && move_tree(c->dest, c->path) < 0)
-            return -1;
-        if (lstat(bk, &st) == 0 && lstat(c->dest, &st) < 0)
-            return move_tree(bk, c->dest);
-        return 0;
+        return restore_move(c, bk, id);
     case CH_MOD:
         return copy_file(bk, c->path);
     case CH_NEW:
